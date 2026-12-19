@@ -7,14 +7,15 @@ import android.graphics.RectF;
 import android.view.View;
 
 /**
- * Non-touchable pure-cyan (#00E5FF) AI debug radar overlay.
- * Cyan R=0,G=229,B=255 does not trigger any ShellyVision color detector (red HP, neon-green HP,
- * grass green, golden yellow Super, or electric purple Hypercharge).
+ * Pure-cyan (#00E5FF) AI debug radar showing:
+ * - Outer 100% chip ring (680 dmg)
+ * - Inner 42% point-blank MAX DAMAGE ring (3400 Attack / 6480 Super!)
  */
 public final class RadarOverlayView extends View {
 
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint conePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint outerConePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint killZonePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF coneRect = new RectF();
 
@@ -25,11 +26,15 @@ public final class RadarOverlayView extends View {
         super(context);
         strokePaint.setStyle(Paint.Style.STROKE);
         strokePaint.setStrokeWidth(3.5f);
-        strokePaint.setColor(0xCC00E5FF);
+        strokePaint.setColor(0xDD00E5FF);
 
-        conePaint.setStyle(Paint.Style.STROKE);
-        conePaint.setStrokeWidth(2.0f);
-        conePaint.setColor(0x6600E5FF);
+        outerConePaint.setStyle(Paint.Style.STROKE);
+        outerConePaint.setStrokeWidth(1.8f);
+        outerConePaint.setColor(0x4400E5FF);
+
+        killZonePaint.setStyle(Paint.Style.STROKE);
+        killZonePaint.setStrokeWidth(2.8f);
+        killZonePaint.setColor(0xAA00E5FF);
 
         textPaint.setColor(0xEE00E5FF);
         textPaint.setTextSize(24f);
@@ -55,26 +60,32 @@ public final class RadarOverlayView extends View {
         float sx = o.selfX * w;
         float sy = o.selfY * h;
 
-        // Draw Shelly's calibrated elliptical max shotgun range ring
+        // Outer 100% chip range (680 dmg)
         float rx = ShellyVision.CONE_RADIUS_X * w;
         float ry = ShellyVision.CONE_RADIUS_Y * h;
         coneRect.set(sx - rx, sy - ry, sx + rx, sy + ry);
-        canvas.drawOval(coneRect, conePaint);
-        canvas.drawCircle(sx, sy, 14f, strokePaint);
+        canvas.drawOval(coneRect, outerConePaint);
 
-        // Draw movement vector arrow
+        // Inner 42% point-blank MAX DAMAGE kill-zone (3400 Attack / 6480 Super!)
+        float krx = rx * ShellyBrain.KILL_ZONE_RANGE;
+        float kry = ry * ShellyBrain.KILL_ZONE_RANGE;
+        coneRect.set(sx - krx, sy - kry, sx + krx, sy + kry);
+        canvas.drawOval(coneRect, killZonePaint);
+
+        canvas.drawCircle(sx, sy, 12f, strokePaint);
+
         if (d != null && d.active && Math.hypot(d.moveX, d.moveY) > 0.08f) {
             canvas.drawLine(sx, sy, sx + d.moveX * 95f, sy + d.moveY * 95f, strokePaint);
         }
 
-        // Draw locked enemy crosshair & range %
         if (o.hasEnemy) {
             float ex = o.enemyX * w;
             float ey = o.enemyY * h;
             canvas.drawCircle(ex, ey, 22f, strokePaint);
-            canvas.drawLine(sx, sy, ex, ey, conePaint);
+            canvas.drawLine(sx, sy, ex, ey, outerConePaint);
             int pct = Math.round(o.enemyRange * 100f);
-            canvas.drawText("Dist:" + pct + "% Ammo:" + o.ammoCount, ex - 45f, Math.max(30f, ey - 28f), textPaint);
+            String zone = o.enemyRange <= ShellyBrain.KILL_ZONE_RANGE ? "MAX 3400/6480!" : (pct + "%");
+            canvas.drawText(zone + " [" + o.ammoCount + " патр]", ex - 55f, Math.max(30f, ey - 28f), textPaint);
         }
     }
 }

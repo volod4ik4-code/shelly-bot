@@ -13,10 +13,70 @@ public final class ShellySelfCheck {
         testGitHubUpdaterParser();
         testLobbyAndPlayAgain();
         testGadgetHyperchargeAndRange();
+        testPointBlank3400And6480DamageCurve();
         testSpawnMapPushAndNoStall();
         testBulletDodgeAndCrocodileAmbush();
         testRealUploadedGameplayFrames();
-        System.out.println("ALL SHELLY v1.3 PRO SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v1.4 DAMAGE-CURVE PRO SELF-CHECKS PASSED");
+    }
+
+    private static void testPointBlank3400And6480DamageCurve() {
+        BotConfig cfg = new BotConfig();
+        cfg.botEnabled = true;
+        cfg.mode = BotConfig.Mode.BALANCED;
+        ShellyBrain brain = new ShellyBrain();
+
+        // 1. Enemy at 0.68 mid-far range while Super is ready:
+        // Shelly MUST NOT waste Super for ~1400 dmg at 0.68 — she must close in toward enemy (moveX > 0)!
+        ShellyVision.Observation midSuper = new ShellyVision.Observation();
+        midSuper.inMatch = true;
+        midSuper.hasEnemy = true;
+        midSuper.superReady = true;
+        midSuper.ammoCount = 3;
+        midSuper.enemyDx = 0.245f * 0.68f;
+        midSuper.enemyDy = 0f;
+        midSuper.enemyRange = 0.68f;
+
+        ShellyBrain.Decision holdSuperDec = brain.decide(midSuper, cfg, 2.17f, 1000L);
+        assertTrue(!holdSuperDec.fireSuper && holdSuperDec.moveX > 0.5f,
+                "Shelly must NOT waste Super at 0.68 range; must rush inward for 6480 point-blank blast");
+
+        // 2. Once Shelly reaches <=0.40 point-blank range -> SLAM 6480 Super + rapid 3400 Shotgun!
+        ShellyVision.Observation meleeSuper = new ShellyVision.Observation();
+        meleeSuper.inMatch = true;
+        meleeSuper.hasEnemy = true;
+        meleeSuper.superReady = true;
+        meleeSuper.ammoCount = 3;
+        meleeSuper.enemyDx = 0.245f * 0.35f;
+        meleeSuper.enemyDy = 0f;
+        meleeSuper.enemyRange = 0.35f;
+
+        ShellyBrain.Decision slamSuper = brain.decide(meleeSuper, cfg, 2.17f, 1500L);
+        assertTrue(slamSuper.fireSuper && slamSuper.autoTapAim,
+                "Shelly at <=0.40 point-blank must slam instant auto-aim 6480 Super");
+
+        meleeSuper.superReady = false;
+        ShellyBrain.Decision rapid3400 = brain.decide(meleeSuper, cfg, 2.17f, 1800L);
+        assertTrue(rapid3400.fireAttack && rapid3400.autoTapAim,
+                "Shelly at <=0.40 point-blank must immediately chain 3400 shotgun burst after 260ms");
+
+        // 3. Far range (0.88 -> 680 dmg) with only 2 shells left: MUST conserve ammo while closing in!
+        ShellyBrain brain2 = new ShellyBrain();
+        ShellyVision.Observation farTwoAmmo = new ShellyVision.Observation();
+        farTwoAmmo.inMatch = true;
+        farTwoAmmo.hasEnemy = true;
+        farTwoAmmo.ammoCount = 2;
+        farTwoAmmo.enemyDx = 0.245f * 0.88f;
+        farTwoAmmo.enemyRange = 0.88f;
+        // Consume 1 virtual shell first at 3/3
+        farTwoAmmo.ammoCount = 3;
+        ShellyBrain.Decision chipOnce = brain2.decide(farTwoAmmo, cfg, 2.17f, 2000L);
+        assertTrue(chipOnce.fireAttack, "May chip 1 shell at full 3/3 ammo to build first Super");
+
+        farTwoAmmo.ammoCount = 2;
+        ShellyBrain.Decision saveTwo = brain2.decide(farTwoAmmo, cfg, 2.17f, 2600L);
+        assertTrue(!saveTwo.fireAttack && saveTwo.moveX > 0.4f,
+                "Must NOT dump 2nd/3rd shells for 680 dmg at 0.88 range; must save for 3400 point-blank!");
     }
 
     private static void testRealUploadedGameplayFrames() throws Exception {
