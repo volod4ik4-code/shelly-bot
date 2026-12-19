@@ -109,6 +109,33 @@ public class OverlayBotService extends Service {
         return instance != null && instance.mediaProjection != null;
     }
 
+    public static void stopForSystemDialog(Context ctx) {
+        BotConfig.get().botEnabled = false;
+        final OverlayBotService svc = instance;
+        if (svc != null) {
+            Runnable r = new Runnable() {
+                @Override
+                public void run() {
+                    svc.removeRadarOverlay();
+                    svc.removeOverlay();
+                    svc.stopSelf();
+                }
+            };
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                r.run();
+            } else {
+                svc.mainHandler.post(r);
+            }
+        } else if (ctx != null) {
+            try {
+                Intent stop = new Intent(ctx, OverlayBotService.class);
+                stop.setAction(ACTION_STOP_SERVICE);
+                ctx.stopService(stop);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     public static void notifyGameForegroundChanged(final boolean inGame) {
         final OverlayBotService svc = instance;
         if (svc != null) {

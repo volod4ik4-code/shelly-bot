@@ -331,6 +331,8 @@ public final class GitHubUpdater {
     }
 
     private static void installApkAutomatically(final Activity activity, final File apkFile) {
+        // Remove floating overlay & radar so Android's tapjacking guard does not block installer/permission taps
+        OverlayBotService.stopForSystemDialog(activity);
         if (!canInstallPackages(activity)) {
             pendingApkForPermission = apkFile;
             CHECKING.set(false);

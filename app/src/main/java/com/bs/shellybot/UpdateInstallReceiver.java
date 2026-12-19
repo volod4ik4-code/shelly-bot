@@ -37,6 +37,7 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
         if (ACTION_INSTALL_COMMIT.equals(action)) {
             int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                OverlayBotService.stopForSystemDialog(context);
                 Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
                 if (confirm != null) {
                     confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
