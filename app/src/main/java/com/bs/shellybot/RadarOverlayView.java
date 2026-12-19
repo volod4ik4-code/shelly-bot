@@ -86,6 +86,14 @@ public final class RadarOverlayView extends View {
             int pct = Math.round(o.enemyRange * 100f);
             String zone = o.enemyRange <= ShellyBrain.KILL_ZONE_RANGE ? "MAX 3400/6480!" : (pct + "%");
             canvas.drawText(zone + " [" + o.ammoCount + " патр]", ex - 55f, Math.max(30f, ey - 28f), textPaint);
+        } else if (o.hasPowerBox) {
+            float bx = o.boxX * w;
+            float by = o.boxY * h;
+            canvas.drawCircle(bx, by, 18f, killZonePaint);
+            canvas.drawLine(sx, sy, bx, by, outerConePaint);
+            int pct = Math.round(o.boxRange * 100f);
+            canvas.drawText("БАНКА " + pct + "% [" + o.ammoCount + " патр]",
+                    bx - 65f, Math.max(30f, by - 24f), textPaint);
         }
     }
 }

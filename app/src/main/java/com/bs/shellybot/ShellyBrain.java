@@ -74,6 +74,9 @@ public final class ShellyBrain {
     private boolean commandedMoveLastTick = false;
     private float prevSelfX = 0.50f;
     private float prevSelfY = 0.50f;
+    private float anchorSelfX = 0.50f;
+    private float anchorSelfY = 0.50f;
+    private long anchorMoveStartMs = 0L;
 
     public Decision decide(ShellyVision.Observation obs, BotConfig cfg, float screenAspect, long nowMs) {
         if (!cfg.botEnabled) {
@@ -140,15 +143,28 @@ public final class ShellyBrain {
         prevSelfX = obs.selfX;
         prevSelfY = obs.selfY;
 
-        if (commandedMoveLastTick && obs.arenaMotion < 1.15f && selfShift < 0.012f) {
-            stuckTicks++;
-            if (stuckTicks >= 4 && nowMs > unstuckUntilMs) {
-                unstuckUntilMs = nowMs + 1350L;
+        if (commandedMoveLastTick) {
+            if (anchorMoveStartMs == 0L
+                    || Math.hypot(obs.selfX - anchorSelfX, obs.selfY - anchorSelfY) >= 0.036f) {
+                anchorSelfX = obs.selfX;
+                anchorSelfY = obs.selfY;
+                anchorMoveStartMs = nowMs;
+            }
+            if (obs.arenaMotion < 2.5f && selfShift < 0.014f) {
+                stuckTicks++;
+            } else {
+                stuckTicks = Math.max(0, stuckTicks - 1);
+            }
+            boolean longStuck = !obs.hasEnemy && (nowMs - anchorMoveStartMs) > 1700L && obs.arenaMotion < 3.1f;
+            if ((stuckTicks >= 4 || longStuck) && nowMs > unstuckUntilMs) {
+                unstuckUntilMs = nowMs + 1500L;
                 unstuckSign = -unstuckSign;
                 roamAngle += 1.55f * unstuckSign;
                 stuckTicks = 0;
+                anchorMoveStartMs = nowMs;
             }
         } else {
+            anchorMoveStartMs = 0L;
             stuckTicks = Math.max(0, stuckTicks - 1);
         }
 
@@ -185,6 +201,10 @@ public final class ShellyBrain {
             my = tpx * dodgeSign + tpy * radialBias;
             d.longHoldMove = false;
             stateLabel = "Ухиляння!";
+        } else if (!obs.hasEnemy && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 1.25f) {
+            stateLabel = applyPowerBoxFarmMove(obs, aspect, d);
+            mx = d.moveX;
+            my = d.moveY;
         } else {
             switch (cfg.mode) {
                 case RUSH:
@@ -205,17 +225,27 @@ public final class ShellyBrain {
             my = d.moveY;
         }
 
-        if (Math.hypot(obs.hazardPushX, obs.hazardPushY) > 0.05f) {
+        double hazMag = Math.hypot(obs.hazardPushX, obs.hazardPushY);
+        if (obs.inPoisonGas || hazMag > 0.45f) {
+            mx = (obs.hazardPushX * aspect) * 1.65f + mx * 0.20f;
+            my = obs.hazardPushY * 1.65f + my * 0.20f;
+            d.longHoldMove = true;
+            stateLabel = "Вихід із газу!";
+        } else if (hazMag > 0.05f) {
             mx = mx * 0.55f + (obs.hazardPushX * aspect) * 1.15f;
             my = my * 0.55f + obs.hazardPushY * 1.15f;
-            if (!obs.hasEnemy) stateLabel = "Обхід води/газу";
+            if (!obs.hasEnemy && !obs.hasPowerBox) stateLabel = "Обхід води/газу";
         }
 
         if (nowMs < unstuckUntilMs && Math.hypot(mx, my) > 0.08f) {
-            float rx = -my * unstuckSign;
-            float ry = mx * unstuckSign;
-            mx = rx;
-            my = ry;
+            float centerX = (0.50f - obs.selfX) * aspect;
+            float centerY = 0.50f - obs.selfY;
+            float rxPos = -my;
+            float ryPos = mx;
+            float dotPos = rxPos * centerX + ryPos * centerY;
+            int turnSign = Math.abs(dotPos) > 0.02f ? (dotPos >= 0f ? 1 : -1) : unstuckSign;
+            mx = rxPos * turnSign;
+            my = ryPos * turnSign;
             d.longHoldMove = true;
             stateLabel = "Обхід стіни";
         }
@@ -240,8 +270,12 @@ public final class ShellyBrain {
         } else if (d.fireSuper) {
             stateLabel = "💥 УЛЬТА ВПРИТУЛ (6480)!";
         } else if (d.fireAttack && !obs.hasThreat) {
-            stateLabel = obs.enemyRange <= KILL_ZONE_RANGE ? "💥 ВПРИТУЛ (3400)!" :
-                    (gadgetActive ? "Снайп-гаджет" : "Чіп на Ульту");
+            if (!obs.hasEnemy && obs.hasPowerBox) {
+                stateLabel = "Ламаю банку (3400)!";
+            } else {
+                stateLabel = obs.enemyRange <= KILL_ZONE_RANGE ? "💥 ВПРИТУЛ (3400)!" :
+                        (gadgetActive ? "Снайп-гаджет" : "Чіп на Ульту");
+            }
         }
         d.status = stateLabel;
         return d;
@@ -350,10 +384,31 @@ public final class ShellyBrain {
         return computeBalancedMove(obs, cfg, aspect, hyperActive, false, nowMs, out);
     }
 
+    private String applyPowerBoxFarmMove(ShellyVision.Observation obs, float aspect, Decision out) {
+        float bx = obs.boxDx * aspect;
+        float by = obs.boxDy;
+        float len = Math.max(0.001f, (float) Math.hypot(bx, by));
+        bx /= len;
+        by /= len;
+        if (obs.boxRange > 0.30f) {
+            out.moveX = bx;
+            out.moveY = by;
+            out.longHoldMove = obs.boxRange > 0.42f;
+        } else {
+            out.moveX = bx * 0.25f;
+            out.moveY = by * 0.25f;
+            out.longHoldMove = false;
+        }
+        return "Фарм банки 🟩";
+    }
+
     private String computeSurvivalMove(ShellyVision.Observation obs, BotConfig cfg, float aspect,
                                        long nowMs, Decision out) {
         if (obs.hasEnemy) {
-            // If an assassin/tank already jumped right onto Shelly (<=0.45) and Shelly has Super/ammo, stand & delete them!
+            // If an enemy is close (<=0.58) and Shelly is ready, stand & burst instead of backing into a wall/gas!
+            if (obs.enemyRange <= 0.58f && (obs.superReady || (obs.selfHp > 0.55f && obs.ammoCount >= 2))) {
+                return computeRushMove(obs, cfg, aspect, false, nowMs, out);
+            }
             if (obs.enemyRange <= KILL_ZONE_RANGE && (obs.superReady || obs.selfHp > 0.50f)) {
                 return computeRushMove(obs, cfg, aspect, false, nowMs, out);
             }
@@ -393,6 +448,26 @@ public final class ShellyBrain {
                                                boolean hyperActive, boolean gadgetActive,
                                                long nowMs, Decision d) {
         if (!obs.hasEnemy) {
+            // Farm Showdown Power Cube box with normal Attack ONLY (never waste Super/Gadget/Hypercharge on a crate!)
+            if (obs.hasPowerBox && !obs.inPoisonGas && (nowMs - lastFireMs) >= 420L) {
+                int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
+                if (liveAmmo > 0 && (obs.boxRange <= 0.46f || (obs.boxRange <= 0.65f && liveAmmo >= 3))) {
+                    float bdx = obs.boxDx * aspect;
+                    float bdy = obs.boxDy;
+                    float mag = (float) Math.hypot(bdx, bdy);
+                    if (mag > 0.001f) {
+                        d.aimDx = bdx / mag;
+                        d.aimDy = bdy / mag;
+                    } else {
+                        d.aimDx = 1f;
+                        d.aimDy = 0f;
+                    }
+                    d.autoTapAim = obs.boxRange <= 0.38f;
+                    d.fireAttack = true;
+                    virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
+                    lastFireMs = nowMs;
+                }
+            }
             return;
         }
         // In AMBUSH bush, hold stealth completely until enemy enters close kill-zone (never reveal for 680 dmg!)

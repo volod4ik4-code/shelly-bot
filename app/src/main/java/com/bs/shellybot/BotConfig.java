@@ -38,24 +38,30 @@ public final class BotConfig {
     public volatile String lastExternalPackage = "";
     public volatile String liveStatus = "Готова";
 
-    // Calibrated directly from 1280x590 Brawl Stars phone gameplay recording
+    // Calibrated directly from 1280x590 / 1280x576 Brawl Stars phone gameplay recordings
     public volatile float moveX = 0.147f;
     public volatile float moveY = 0.755f;
     public volatile float moveRadiusH = 0.168f;
 
-    public volatile float attackX = 0.843f;
-    public volatile float attackY = 0.632f;
+    public volatile float attackX = 0.838f;
+    public volatile float attackY = 0.622f;
     public volatile float attackRadiusH = 0.145f;
 
-    public volatile float superX = 0.712f;
-    public volatile float superY = 0.737f;
+    public volatile float superX = 0.700f;
+    public volatile float superY = 0.744f;
     public volatile float superRadiusH = 0.135f;
 
-    public volatile float hyperX = 0.644f;
-    public volatile float hyperY = 0.878f;
+    public volatile float hyperX = 0.643f;
+    public volatile float hyperY = 0.882f;
 
-    public volatile float gadgetX = 0.818f;
-    public volatile float gadgetY = 0.878f;
+    public volatile float gadgetX = 0.788f;
+    public volatile float gadgetY = 0.882f;
+
+    // Live normalized overlay pill bounds so ShellyVision masks out its own red STOP/REC buttons
+    public volatile float overlayNx0 = -1f;
+    public volatile float overlayNy0 = -1f;
+    public volatile float overlayNx1 = -1f;
+    public volatile float overlayNy1 = -1f;
 
     public static BotConfig get() {
         return INSTANCE;

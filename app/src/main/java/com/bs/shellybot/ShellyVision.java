@@ -20,6 +20,9 @@ public final class ShellyVision {
         public float exitBtnX = 0.87f;
         public float exitBtnY = 0.90f;
 
+        public boolean hasCombatHud;
+        public boolean inPoisonGas;
+
         // Tracked live Shelly position on screen (shifts away from 0.5,0.5 near map borders!)
         public float selfX = 0.50f;
         public float selfY = 0.50f;
@@ -43,10 +46,17 @@ public final class ShellyVision {
         public float enemyY;
         public float enemyDx;
         public float enemyDy;
-        // 1.0f = exact max reach of Shelly's normal shotgun cone; <=0.45f = point-blank full burst
+        // 1.0f = exact max reach of Shelly's normal shotgun cone; <=0.42f = point-blank full burst
         public float enemyRange = 9.0f;
         public float enemyVelX;
         public float enemyVelY;
+
+        public boolean hasPowerBox;
+        public float boxX;
+        public float boxY;
+        public float boxDx;
+        public float boxDy;
+        public float boxRange = 9.0f;
 
         public boolean hasThreat;
         public float threatDx;
@@ -93,74 +103,92 @@ public final class ShellyVision {
             return obs;
         }
 
-        // 1. Locate Shelly's unique bright neon-green self HP bar anywhere in the playfield
-        // Measured from video: SelfGreenHP RGB = (89, 255, 57) -> G > 215, G - R > 75, G - B > 95
-        long sumSelfX = 0;
-        int selfGreenPixels = 0;
-        int minGreenPy = height;
-        int maxGreenPy = 0;
-        int sx0 = (int) (width * 0.12f);
+        // 1. Locate Shelly's compact overhead HP bar (healthy neon-green OR damaged yellow/orange under green name)
+        // Rejects neon-green acid canals/rivers & orange map crates via local ammo + white-digit signature
+        int bestScore = -1;
+        int bestCx = width / 2;
+        int bestY = (int) (height * 0.41f);
+        int maxSelfRun = Math.max(20, width / 15);
+        int sx0 = (int) (width * 0.08f);
         int sx1 = (int) (width * 0.88f);
-        int sy0 = (int) (height * 0.12f);
-        int sy1 = (int) (height * 0.86f);
+        int sy0 = (int) (height * 0.13f);
+        int sy1 = (int) (height * 0.74f);
 
         for (int y = sy0; y < sy1; y++) {
-            int rowHits = 0;
-            int rowSumX = 0;
-            for (int x = sx0; x < sx1; x++) {
-                float nx = x / (float) width;
-                float ny = y / (float) height;
-                if (nx > 0.68f && ny > 0.72f) continue;
+            float ny = y / (float) height;
+            int run = 0;
+            int runStart = 0;
+            boolean hasGreenInRun = false;
 
-                int c = argb[y * width + x];
-                int r = (c >> 16) & 0xFF;
-                int g = (c >> 8) & 0xFF;
-                int b = c & 0xFF;
-                if (g > 210 && r > 55 && r < 175 && b > 35 && b < 150 && (g - r) > 70 && (g - b) > 85) {
-                    rowHits++;
-                    rowSumX += x;
+            for (int x = sx0; x <= sx1; x++) {
+                boolean match = false;
+                boolean isGreen = false;
+                if (x < sx1) {
+                    float nx = x / (float) width;
+                    if (!isInsideOverlay(nx, ny, cfg) && !(nx > 0.66f && ny > 0.68f)) {
+                        int c = argb[y * width + x];
+                        int r = (c >> 16) & 0xFF;
+                        int g = (c >> 8) & 0xFF;
+                        int b = c & 0xFF;
+                        isGreen = g > 185 && r < 185 && b < 155 && (g - r) > 55 && (g - b) > 65;
+                        boolean isYellow = r > 205 && g > 170 && b < 80 && (r - b) > 130;
+                        match = isGreen || isYellow;
+                    }
                 }
-            }
-            if (rowHits >= 4) {
-                sumSelfX += rowSumX;
-                selfGreenPixels += rowHits;
-                if (y < minGreenPy) minGreenPy = y;
-                if (y > maxGreenPy) maxGreenPy = y;
+                if (match) {
+                    if (run == 0) {
+                        runStart = x;
+                        hasGreenInRun = false;
+                    }
+                    if (isGreen) hasGreenInRun = true;
+                    run++;
+                } else {
+                    if (run >= 3 && run <= maxSelfRun) {
+                        int cx = (runStart + x - 1) >> 1;
+                        int sc = scoreSelfHudCandidate(argb, width, height, cx, y, run, hasGreenInRun);
+                        if (sc > bestScore) {
+                            bestScore = sc;
+                            bestCx = cx;
+                            bestY = y;
+                        }
+                    }
+                    run = 0;
+                }
             }
         }
 
+        boolean bestSelfFound = bestScore > 0;
         float barCenterX;
         float barCenterY;
-        if (selfGreenPixels >= 5 && maxGreenPy >= minGreenPy) {
-            barCenterX = (sumSelfX / (float) selfGreenPixels) / width;
-            barCenterY = (minGreenPy / (float) height) + 0.035f;
-            trackedSelfX = clamp(barCenterX, 0.10f, 0.90f);
-            // If green foot ring was also captured (span > 0.10*H), Shelly's feet are near maxGreenPy - 0.035*H
-            float spanNy = (maxGreenPy - minGreenPy) / (float) height;
-            trackedSelfY = spanNy > 0.10f
-                    ? clamp((maxGreenPy / (float) height) - 0.035f, 0.18f, 0.90f)
-                    : clamp(barCenterY + 0.095f, 0.18f, 0.90f);
+        if (bestSelfFound) {
+            barCenterX = bestCx / (float) width;
+            barCenterY = bestY / (float) height;
+            trackedSelfX = clamp(barCenterX, 0.08f, 0.92f);
+            trackedSelfY = clamp(barCenterY + 0.085f, 0.16f, 0.90f);
 
-            int hpRowPy = clampInt((int) (barCenterY * height), 0, height - 1);
+            int hpRowPy = clampInt(bestY, 0, height - 1);
             int bxStart = Math.max(0, (int) ((barCenterX - 0.032f) * width));
             int bxEnd = Math.min(width - 1, (int) ((barCenterX + 0.032f) * width));
-            int gCols = 0;
+            int hpCols = 0;
             int totCols = 0;
             for (int x = bxStart; x <= bxEnd; x++) {
                 totCols++;
                 int c = argb[hpRowPy * width + x];
+                int r = (c >> 16) & 0xFF;
                 int g = (c >> 8) & 0xFF;
                 int b = c & 0xFF;
-                if (g > 180 && (g - b) > 55) gCols++;
+                boolean greenHp = g > 180 && (g - b) > 55;
+                boolean yellowHp = r > 200 && g > 140 && b < 80;
+                if (greenHp || yellowHp) hpCols++;
             }
-            if (totCols > 0 && gCols >= 2) {
-                float rawHp = clamp((gCols * 1.25f) / totCols, 0.20f, 1.0f);
+            if (totCols > 0 && hpCols >= 2) {
+                float rawHp = clamp((hpCols * 1.25f) / totCols, 0.20f, 1.0f);
                 smoothedHp = smoothedHp * 0.6f + rawHp * 0.4f;
             }
 
-            // Scan between top green HUD (minGreenPy) and Shelly's head (minGreenPy + 0.08*H) for 3 orange ammo slots
-            int ammoY0 = clampInt(minGreenPy + 2, 0, height - 1);
-            int ammoY1 = clampInt(minGreenPy + (int) (height * 0.085f), 0, height - 1);
+            // Scan 3 orange ammo slots directly underneath HP bar (bestY + 1 .. bestY + 0.045*H)
+            int ammoY0 = clampInt(bestY + 1, 0, height - 1);
+            int ammoY1 = clampInt(bestY + Math.max(5, (int) (height * 0.045f)), 0, height - 1);
             int detectedAmmo = 0;
             for (int slot = 0; slot < 3; slot++) {
                 float slotNx = barCenterX - 0.015f + slot * 0.015f;
@@ -169,10 +197,7 @@ public final class ShellyVision {
                 for (int py = ammoY0; py <= ammoY1 && !slotFilled; py++) {
                     for (int dx = -1; dx <= 1 && !slotFilled; dx++) {
                         int c = argb[py * width + clampInt(slotPx + dx, 0, width - 1)];
-                        int r = (c >> 16) & 0xFF;
-                        int g = (c >> 8) & 0xFF;
-                        int b = c & 0xFF;
-                        if (r > 138 && g > 55 && g < 160 && b < 92 && (r - b) > 65 && (r - g) > 35) {
+                        if (isAmmoOrange((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF)) {
                             slotFilled = true;
                         }
                     }
@@ -181,11 +206,10 @@ public final class ShellyVision {
             }
             lastAmmo = detectedAmmo;
         } else {
-            // When HP drops critically low, bar turns red/orange -> decay smoothly toward center
             trackedSelfX = trackedSelfX * 0.85f + 0.50f * 0.15f;
             trackedSelfY = trackedSelfY * 0.85f + 0.50f * 0.15f;
             barCenterX = trackedSelfX;
-            barCenterY = trackedSelfY - 0.095f;
+            barCenterY = trackedSelfY - 0.085f;
         }
 
         obs.selfX = trackedSelfX;
@@ -193,12 +217,10 @@ public final class ShellyVision {
         obs.selfHp = smoothedHp;
         obs.ammoCount = lastAmmo;
 
-        // 2. Grid scan: arena motion, bushes, water ponds, toxic gas, projectiles, lobby button
+        // 2. Grid scan: arena motion, poison gas, acid rivers, water ponds, bushes, projectiles
         int darkCount = 0;
         int arenaToneCount = 0;
         int sampleTotal = 0;
-        int playYellowCount = 0;
-        int playSampleTotal = 0;
 
         int stepX = Math.max(1, width / GRID_W);
         int stepY = Math.max(1, height / GRID_H);
@@ -208,6 +230,7 @@ public final class ShellyVision {
         float bestThreatDist = 9f;
         float bestBushDist = 9f;
         int nearBushHits = 0;
+        int nearGasHits = 0;
 
         for (int gy = 0; gy < GRID_H; gy++) {
             int py = Math.min(height - 1, gy * stepY + stepY / 2);
@@ -227,14 +250,6 @@ public final class ShellyVision {
                 if (luma < 22) darkCount++;
                 if (luma > 38 && luma < 228) arenaToneCount++;
 
-                // Lobby / Match-End bottom-right PLAY / EXIT yellow-orange rectangle
-                if (nx > 0.78f && nx < 0.96f && ny > 0.82f && ny < 0.96f) {
-                    playSampleTotal++;
-                    if (r > 215 && g > 145 && b < 68) {
-                        playYellowCount++;
-                    }
-                }
-
                 if (nx > 0.25f && nx < 0.75f && ny > 0.20f && ny < 0.78f) {
                     if (hasPrevFrame) {
                         motionAccum += Math.abs(luma - prevLuma[idx]);
@@ -246,7 +261,8 @@ public final class ShellyVision {
                 boolean inHud = ny < 0.11f
                         || (nx < 0.25f && ny > 0.56f)
                         || (nx > 0.61f && ny > 0.60f)
-                        || (nx > 0.41f && nx < 0.63f && ny > 0.86f); // bottom Training Cave buttons
+                        || (nx > 0.41f && nx < 0.63f && ny > 0.86f)
+                        || isInsideOverlay(nx, ny, cfg);
 
                 if (inHud) {
                     prevProj[idx] = 0;
@@ -257,28 +273,42 @@ public final class ShellyVision {
                 float dy = ny - obs.selfY;
                 float range = computeShellyRange(dx, dy);
 
-                // Water pond avoidance! Measured from video: BlueWaterPond RGB=(40, 158, 219)
-                if (b > 190 && g > 120 && g < 195 && r < 78 && (b - r) > 125 && range < 0.65f) {
+                // Showdown pastel mint-green toxic poison gas ANYWHERE in arena (measured RGB ~(155, 244, 136))
+                boolean isAcidRiver = g > 195 && r < 52 && b > 42 && b < 102 && (g - r) > 150 && (g - b) > 110;
+                boolean isPastelGas = g > 205 && r > 118 && r < 198 && b > 105 && b < 178
+                        && (g - r) > 42 && (g - b) > 52;
+                boolean isBorderGas = !isAcidRiver
+                        && (nx < 0.16f || nx > 0.84f || ny < 0.18f || ny > 0.84f)
+                        && g > 188 && r > 98 && r < 198 && b < 165 && (g - b) > 55;
+
+                if ((isPastelGas || isBorderGas) && range < 1.25f) {
+                    float wgt = (1.30f - range) * 0.80f;
+                    obs.hazardPushX -= (dx / Math.max(0.05f, range)) * wgt;
+                    obs.hazardPushY -= (dy / Math.max(0.05f, range)) * wgt;
+                    if (range < 0.45f) nearGasHits++;
+                } else if (isAcidRiver && range < 0.46f) {
+                    // Neon-green acid river/canal obstacle push (keep Shelly out of pipes)
+                    float wgt = (0.48f - range) * 0.30f;
+                    obs.hazardPushX -= (dx / Math.max(0.05f, range)) * wgt;
+                    obs.hazardPushY -= (dy / Math.max(0.05f, range)) * wgt;
+                } else if (b > 190 && g > 120 && g < 195 && r < 78 && (b - r) > 125 && range < 0.65f) {
+                    // Blue water pond avoidance: RGB=(40, 158, 219)
                     float wgt = (0.70f - range) * 0.45f;
                     obs.hazardPushX -= (dx / Math.max(0.04f, range)) * wgt;
                     obs.hazardPushY -= (dy / Math.max(0.04f, range)) * wgt;
-                }
-
-                // Showdown toxic green gas on borders
-                if ((nx < 0.16f || nx > 0.84f || ny < 0.18f || ny > 0.84f)
-                        && g > 188 && r > 98 && r < 195 && b < 90 && (g - b) > 100) {
-                    obs.hazardPushX += (0.50f - nx) * 0.30f;
-                    obs.hazardPushY += (0.50f - ny) * 0.30f;
-                }
-
-                // Map bush detection: Measured GreenBush RGB=(51, 189, 50)
-                if (g > 135 && r < 110 && b < 95 && (g - r) > 55 && (g - b) > 55) {
-                    if (range < 0.28f) nearBushHits++;
-                    if (range > 0.18f && range < bestBushDist) {
-                        bestBushDist = range;
-                        obs.hasBush = true;
-                        obs.bushDx = dx;
-                        obs.bushDy = dy;
+                } else {
+                    // Map bushes: classic green RGB(51, 189, 50) OR dark teal Showdown bushes
+                    boolean classicBush = g > 135 && g < 205 && r >= 28 && r < 110 && b < 95
+                            && (g - r) > 55 && (g - b) > 55;
+                    boolean tealBush = g > 125 && g < 195 && b > 115 && b < 185 && r < 75 && (g - r) > 65;
+                    if (classicBush || tealBush) {
+                        if (range < 0.28f) nearBushHits++;
+                        if (range > 0.18f && range < bestBushDist) {
+                            bestBushDist = range;
+                            obs.hasBush = true;
+                            obs.bushDx = dx;
+                            obs.bushDy = dy;
+                        }
                     }
                 }
 
@@ -299,20 +329,24 @@ public final class ShellyVision {
 
         hasPrevFrame = true;
         obs.inBush = nearBushHits >= 2;
+        obs.inPoisonGas = nearGasHits >= 2;
         obs.arenaMotion = motionSamples > 0 ? (motionAccum / motionSamples) : 4.0f;
 
+        float hazMax = obs.inPoisonGas ? 2.0f : 1.35f;
         float hazMag = (float) Math.hypot(obs.hazardPushX, obs.hazardPushY);
-        if (hazMag > 1.2f) {
-            obs.hazardPushX = (obs.hazardPushX / hazMag) * 1.2f;
-            obs.hazardPushY = (obs.hazardPushY / hazMag) * 1.2f;
+        if (hazMag > hazMax) {
+            obs.hazardPushX = (obs.hazardPushX / hazMag) * hazMax;
+            obs.hazardPushY = (obs.hazardPushY / hazMag) * hazMax;
         }
 
-        // 3. Dynamically track HUD Super (Yellow), Hypercharge (Electric Purple), and Gadget (Emerald Green)
-        detectHudButton(argb, width, height, 0.65f, 0.64f, 0.79f, 0.84f, 1, obs); // Yellow Super
-        detectHudButton(argb, width, height, 0.58f, 0.78f, 0.72f, 0.96f, 2, obs); // Purple Hypercharge
-        detectHudButton(argb, width, height, 0.74f, 0.77f, 0.93f, 0.96f, 3, obs); // Green Gadget
+        // 3. Dynamically track HUD Super (Yellow), Hypercharge (Electric Purple), and tightened Gadget box
+        detectHudButton(argb, width, height, 0.65f, 0.66f, 0.76f, 0.83f, 1, obs); // Yellow Super
+        detectHudButton(argb, width, height, 0.59f, 0.80f, 0.70f, 0.96f, 2, obs); // Purple Hypercharge
+        detectHudButton(argb, width, height, 0.73f, 0.80f, 0.835f, 0.955f, 3, obs); // Tight Green Gadget box
+        obs.hasCombatHud = obs.superReady || obs.hyperReady || obs.gadgetReady
+                || hasUnchargedCombatHud(argb, width, height);
 
-        // 4. Scan EVERY row & column (y++, x++) so 1px-tall downscaled HP bars (e.g. at 320x148) are never skipped!
+        // 4. Scan EVERY row & column for crimson HP bars, splitting Power Cube Crates from Real Enemies
         float bestEnemyRange = 99f;
         float bestEnemyBarY = 0f;
         int minRun = Math.max(5, width / 60);
@@ -331,30 +365,23 @@ public final class ShellyVision {
                 float nx = x / (float) width;
                 boolean excluded = (nx < 0.24f && ny > 0.58f)
                         || (nx > 0.61f && ny > 0.56f)
-                        || (Math.abs(nx - barCenterX) < 0.048f && Math.abs(ny - barCenterY) < 0.045f);
-                boolean isCrimsonHp = false;
-                if (!excluded) {
-                    int c = argb[y * width + x];
-                    int r = (c >> 16) & 0xFF;
-                    int g = (c >> 8) & 0xFF;
-                    int b = c & 0xFF;
-                    isCrimsonHp = r > 168 && g < 58 && b < 112 && (r - g) > 120 && (r - b) > 85;
-                }
+                        || isInsideOverlay(nx, ny, cfg)
+                        || (bestSelfFound && Math.abs(nx - barCenterX) < 0.052f
+                        && ny >= barCenterY - 0.035f && ny <= barCenterY + 0.115f);
+                boolean isCrimsonHp = !excluded && isCrimsonHpPixel(argb[y * width + x]);
                 if (isCrimsonHp) {
                     if (run == 0) runStartX = x;
                     run++;
                     lastRedX = x;
                     gap = 0;
                 } else {
-                    // Allow up to 2px white-digit text gap inside HP bar numbers (e.g. "78080", "4000")
                     if (run > 0 && gap < 2) {
                         gap++;
                     } else {
                         if (run >= minRun) {
-                            recordEnemyCandidate(obs, ((runStartX + lastRedX) * 0.5f) / width, ny,
-                                    bestEnemyRange);
-                            if (obs.enemyRange < bestEnemyRange) {
-                                bestEnemyRange = obs.enemyRange;
+                            bestEnemyRange = processCrimsonBar(argb, width, height,
+                                    (runStartX + lastRedX) >> 1, y, obs, bestEnemyRange);
+                            if (obs.hasEnemy && obs.enemyRange == bestEnemyRange) {
                                 bestEnemyBarY = ny;
                             }
                         }
@@ -364,20 +391,29 @@ public final class ShellyVision {
                 }
             }
             if (run >= minRun) {
-                recordEnemyCandidate(obs, ((runStartX + lastRedX) * 0.5f) / width, ny, bestEnemyRange);
-                if (obs.enemyRange < bestEnemyRange) {
-                    bestEnemyRange = obs.enemyRange;
+                bestEnemyRange = processCrimsonBar(argb, width, height,
+                        (runStartX + lastRedX) >> 1, y, obs, bestEnemyRange);
+                if (obs.hasEnemy && obs.enemyRange == bestEnemyRange) {
                     bestEnemyBarY = ny;
                 }
             }
         }
 
-        if (obs.hasEnemy) {
-            if (obs.hasThreat && hadPrevEnemy
-                    && Math.hypot(obs.threatDx - (prevEnemyX - obs.selfX),
-                    obs.threatDy - (prevEnemyBarY - obs.selfY)) < 0.06f) {
+        // Suppress false-positive projectile threats caused by panning over enemy bars or Power Cube crates
+        if (obs.hasThreat) {
+            if (obs.hasEnemy && Math.hypot(obs.threatDx - obs.enemyDx, obs.threatDy - obs.enemyDy) < 0.15f) {
+                obs.hasThreat = false;
+            } else if (hadPrevEnemy && Math.hypot(obs.threatDx - (prevEnemyX - obs.selfX),
+                    obs.threatDy - (prevEnemyBarY - obs.selfY)) < 0.15f) {
+                obs.hasThreat = false;
+            } else if (obs.hasPowerBox && Math.hypot(obs.threatDx - obs.boxDx, obs.threatDy - obs.boxDy) < 0.16f) {
+                obs.hasThreat = false;
+            } else if (!obs.hasEnemy && obs.hasPowerBox && obs.arenaMotion > 1.8f) {
                 obs.hasThreat = false;
             }
+        }
+
+        if (obs.hasEnemy) {
             if (hadPrevEnemy) {
                 obs.enemyVelX = clamp(obs.enemyX - prevEnemyX, -0.07f, 0.07f);
                 obs.enemyVelY = clamp(obs.enemyY - prevEnemyY, -0.07f, 0.07f);
@@ -392,14 +428,193 @@ public final class ShellyVision {
 
         boolean isBlackLoading = sampleTotal > 0 && (darkCount / (float) sampleTotal) > 0.65f;
         detectPlayAgainButton(argb, width, height, obs);
-        // Only look for Showdown "Вийти" (Exit) button when Shelly is dead (no self HP bar) and Play Again isn't showing
-        if (!obs.hasLobbyPlayBtn && selfGreenPixels < 5 && !isBlackLoading) {
-            detectShowdownExitButton(argb, width, height, obs);
+        // Only look for Showdown "Вийти"/"Выйти" when dead (no live combat HUD and no real overhead self-HUD!)
+        if (!obs.hasLobbyPlayBtn && !obs.hasCombatHud && !isBlackLoading) {
+            if (!bestSelfFound) {
+                detectShowdownBlueExitButton(argb, width, height, obs);
+            }
+            if (!obs.hasExitBtn) {
+                scanCustomGrayPurpleExitBox(argb, width, height, 0.492f, 0.892f, 0.546f, 0.955f, obs);
+            }
         }
         boolean hasVisibleScreen = sampleTotal > 0 && (arenaToneCount / (float) sampleTotal) > 0.20f;
         obs.inMatch = !isBlackLoading && !obs.hasLobbyPlayBtn && !obs.hasExitBtn && hasVisibleScreen;
 
         return obs;
+    }
+
+    private int scoreSelfHudCandidate(int[] argb, int w, int h, int cx, int y,
+                                      int run, boolean hasGreenInRun) {
+        int greenAbove = 0;
+        int whiteDigits = 0;
+        for (int dy = -7; dy <= 0; dy++) {
+            int py = y + dy;
+            if (py < 0) continue;
+            int row = py * w;
+            for (int dx = -8; dx <= 8; dx++) {
+                int px = clampInt(cx + dx, 0, w - 1);
+                int c = argb[row + px];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (g > 165 && r < 145 && (g - r) > 55 && (g - b) > 55) greenAbove++;
+                if (dy >= -3 && r > 195 && g > 195 && b > 195) whiteDigits++;
+            }
+        }
+        if (!hasGreenInRun && greenAbove < 3) {
+            return -1;
+        }
+
+        int ammoOra = 0;
+        int crateOraBelow = 0;
+        int riverGreenBelow = 0;
+        for (int dy = 1; dy <= 10 && (y + dy) < h; dy++) {
+            int row = (y + dy) * w;
+            for (int dx = -6; dx <= 6; dx++) {
+                int px = clampInt(cx + dx, 0, w - 1);
+                int c = argb[row + px];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                boolean ora = isAmmoOrange(r, g, b);
+                if (dy <= 4 && ora) ammoOra++;
+                if (dy >= 6 && ora) crateOraBelow++;
+                if (dy >= 2 && dy <= 6 && g > 195 && (g - r) > 125) riverGreenBelow++;
+            }
+        }
+        if (riverGreenBelow >= 16 || crateOraBelow >= 14) {
+            return -1;
+        }
+
+        int sc = run * 3 + ammoOra * 28 + Math.min(10, whiteDigits) * 10
+                + Math.min(12, greenAbove) * 6 - riverGreenBelow * 6 - crateOraBelow * 8;
+        if (whiteDigits == 0 && ammoOra == 0) {
+            // Keep synthetic unit-test green bar valid as low-priority fallback
+            sc = Math.min(sc, 35);
+        }
+        float candX = cx / (float) w;
+        float candSelfY = (y / (float) h) + 0.085f;
+        if (Math.hypot(candX - trackedSelfX, candSelfY - trackedSelfY) < 0.14f) {
+            sc += 12;
+        }
+        return sc;
+    }
+
+    private float processCrimsonBar(int[] argb, int w, int h, int cx, int y,
+                                    Observation obs, float currentBestEnemyRange) {
+        // Reject thick crimson UI buttons (e.g. STOP / REC pill buttons are 7-10px tall with white text inside,
+        // so crimson exists 4-6px above OR below; real brawler/crate HP bars at 320px are only 1-3px tall)
+        int vRed = 0;
+        int farAboveRed = 0;
+        int farBelowRed = 0;
+        for (int dy = -6; dy <= 6; dy++) {
+            int py = y + dy;
+            if (py < 0 || py >= h) continue;
+            int row = py * w;
+            boolean rowHasRed = false;
+            for (int dx = -3; dx <= 3; dx += 3) {
+                int px = clampInt(cx + dx, 0, w - 1);
+                if (isCrimsonHpPixel(argb[row + px])) {
+                    rowHasRed = true;
+                    break;
+                }
+            }
+            if (rowHasRed) {
+                if (Math.abs(dy) <= 4) vRed++;
+                if (dy <= -4) farAboveRed++;
+                if (dy >= 4) farBelowRed++;
+            }
+        }
+        if (vRed >= 5 || farAboveRed >= 2 || farBelowRed >= 2) {
+            return currentBestEnemyRange;
+        }
+
+        // Classify Showdown Power Cube Crate by wooden tan/orange cube directly underneath HP bar
+        int tanWoodHits = 0;
+        for (int dy = 3; dy <= 15 && (y + dy) < h; dy++) {
+            int row = (y + dy) * w;
+            for (int dx = -5; dx <= 5; dx++) {
+                int px = clampInt(cx + dx, 0, w - 1);
+                int c = argb[row + px];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (r > 185 && g > 105 && g < 182 && b > 55 && b < 135 && (r - g) > 45 && (g - b) > 18) {
+                    tanWoodHits++;
+                }
+            }
+        }
+
+        float barNx = cx / (float) w;
+        float barNy = y / (float) h;
+        if (tanWoodHits >= 5) {
+            recordPowerBoxCandidate(obs, barNx, barNy);
+            return currentBestEnemyRange;
+        }
+
+        recordEnemyCandidate(obs, barNx, barNy, currentBestEnemyRange);
+        return obs.hasEnemy ? Math.min(currentBestEnemyRange, obs.enemyRange) : currentBestEnemyRange;
+    }
+
+    private static boolean isInsideOverlay(float nx, float ny, BotConfig cfg) {
+        return cfg != null && cfg.overlayNx0 >= -0.05f
+                && nx >= cfg.overlayNx0 && nx <= cfg.overlayNx1
+                && ny >= cfg.overlayNy0 && ny <= cfg.overlayNy1;
+    }
+
+    private static boolean isAmmoOrange(int r, int g, int b) {
+        return r > 138 && g > 52 && g < 172 && b < 132 && (r - b) > 42 && (r - g) > 25;
+    }
+
+    private static boolean isCrimsonHpPixel(int c) {
+        int r = (c >> 16) & 0xFF;
+        int g = (c >> 8) & 0xFF;
+        int b = c & 0xFF;
+        return r > 168 && g < 58 && b < 112 && (r - g) > 120 && (r - b) > 85;
+    }
+
+    private static boolean hasUnchargedCombatHud(int[] argb, int w, int h) {
+        // Steel-blue Super skull circle at (0.665..0.730, 0.68..0.81)
+        int sx0 = clampInt((int) (w * 0.665f), 0, w - 1);
+        int sx1 = clampInt((int) (w * 0.730f), 0, w - 1);
+        int sy0 = clampInt((int) (h * 0.68f), 0, h - 1);
+        int sy1 = clampInt((int) (h * 0.81f), 0, h - 1);
+        int supHits = 0;
+        int supTot = 0;
+        for (int y = sy0; y <= sy1; y++) {
+            int row = y * w;
+            for (int x = sx0; x <= sx1; x++) {
+                supTot++;
+                int c = argb[row + x];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (b > 115 && g > 85 && r < 105 && (b - r) > 35) supHits++;
+            }
+        }
+        if (supTot > 0 && (supHits / (float) supTot) >= 0.12f) {
+            return true;
+        }
+
+        // Purple Hypercharge ring at (0.610..0.675, 0.82..0.95)
+        int hx0 = clampInt((int) (w * 0.610f), 0, w - 1);
+        int hx1 = clampInt((int) (w * 0.675f), 0, w - 1);
+        int hy0 = clampInt((int) (h * 0.82f), 0, h - 1);
+        int hy1 = clampInt((int) (h * 0.95f), 0, h - 1);
+        int hypHits = 0;
+        int hypTot = 0;
+        for (int y = hy0; y <= hy1; y++) {
+            int row = y * w;
+            for (int x = hx0; x <= hx1; x++) {
+                hypTot++;
+                int c = argb[row + x];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (b > 135 && r > 75 && (b - g) > 48) hypHits++;
+            }
+        }
+        return hypTot > 0 && (hypHits / (float) hypTot) >= 0.10f;
     }
 
     private static void detectPlayAgainButton(int[] argb, int w, int h, Observation obs) {
@@ -432,8 +647,8 @@ public final class ShellyVision {
         }
     }
 
-    private static void detectShowdownExitButton(int[] argb, int w, int h, Observation obs) {
-        // Check bottom-right first (standard Showdown Exit), then bottom-center
+    private static void detectShowdownBlueExitButton(int[] argb, int w, int h, Observation obs) {
+        // Standard blue Showdown Exit button (bottom-right or bottom-center)
         if (scanBlueExitBox(argb, w, h, 0.72f, 0.80f, 0.97f, 0.97f, obs)) {
             return;
         }
@@ -472,6 +687,59 @@ public final class ShellyVision {
             return true;
         }
         return false;
+    }
+
+    private static boolean scanCustomGrayPurpleExitBox(int[] argb, int w, int h,
+                                                       float nx0, float ny0, float nx1, float ny1,
+                                                       Observation obs) {
+        int x0 = clampInt((int) (w * nx0), 0, w - 1);
+        int x1 = clampInt((int) (w * nx1), 0, w - 1);
+        int y0 = clampInt((int) (h * ny0), 0, h - 1);
+        int y1 = clampInt((int) (h * ny1), 0, h - 1);
+        int whiteHits = 0;
+        int bodyHits = 0;
+        int total = 0;
+        for (int y = y0; y <= y1; y++) {
+            int row = y * w;
+            for (int x = x0; x <= x1; x++) {
+                total++;
+                int c = argb[row + x];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (r > 155 && g > 145 && b > 165) {
+                    whiteHits++;
+                } else if (r >= 65 && r <= 160 && g >= 45 && g <= 135 && b >= 85 && b <= 180 && (b - g) >= 12) {
+                    bodyHits++;
+                }
+            }
+        }
+        if (total > 0) {
+            float bodyRatio = bodyHits / (float) total;
+            float whiteRatio = whiteHits / (float) total;
+            if (bodyRatio >= 0.63f && whiteRatio >= 0.05f && whiteRatio <= 0.16f) {
+                obs.hasExitBtn = true;
+                obs.exitBtnX = 0.520f;
+                obs.exitBtnY = 0.924f;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void recordPowerBoxCandidate(Observation obs, float barNx, float barNy) {
+        float bodyNy = Math.min(0.93f, barNy + 0.068f);
+        float dx = barNx - obs.selfX;
+        float dy = bodyNy - obs.selfY;
+        float range = computeShellyRange(dx, dy);
+        if (!obs.hasPowerBox || range < obs.boxRange) {
+            obs.hasPowerBox = true;
+            obs.boxX = barNx;
+            obs.boxY = bodyNy;
+            obs.boxDx = dx;
+            obs.boxDy = dy;
+            obs.boxRange = range;
+        }
     }
 
     private static void recordEnemyCandidate(Observation obs, float barNx, float barNy, float currentBestRange) {

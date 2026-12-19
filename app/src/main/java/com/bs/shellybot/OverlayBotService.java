@@ -71,6 +71,7 @@ public class OverlayBotService extends Service {
     private TextView menuRecordBtn;
     private TextView modeHintTv;
     private final TextView[] modeButtons = new TextView[BotConfig.Mode.values().length];
+    private final int[] overlayLoc = new int[2];
     private boolean menuExpanded = false;
 
     private final ScreenRecorderHelper screenRecorder = new ScreenRecorderHelper();
@@ -415,6 +416,7 @@ public class OverlayBotService extends Service {
         int realH = size[1];
         int dpi = size[2];
         long now = SystemClock.uptimeMillis();
+        updateOverlayBounds(cfg, realW, realH);
 
         ShellyVision.Observation obs = null;
         if (mediaProjection != null) {
@@ -586,6 +588,7 @@ public class OverlayBotService extends Service {
         topPill.setPadding(dp(10), dp(5), dp(10), dp(5));
 
         pillPlayBtn = new TextView(this);
+        pillPlayBtn.setSingleLine(true);
         pillPlayBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         pillPlayBtn.setTypeface(Typeface.DEFAULT_BOLD);
         pillPlayBtn.setTextColor(Color.WHITE);
@@ -604,12 +607,16 @@ public class OverlayBotService extends Service {
         });
 
         pillTitleTv = new TextView(this);
+        pillTitleTv.setSingleLine(true);
+        pillTitleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        pillTitleTv.setMaxWidth(dp(185));
         pillTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         pillTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
         pillTitleTv.setTextColor(0xFFEDE7F6);
         pillTitleTv.setPadding(dp(8), dp(2), dp(6), dp(2));
 
         TextView gearTv = new TextView(this);
+        gearTv.setSingleLine(true);
         gearTv.setText("⚙ Меню");
         gearTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         gearTv.setTypeface(Typeface.DEFAULT_BOLD);
@@ -662,6 +669,7 @@ public class OverlayBotService extends Service {
         topPill.addView(pillPlayBtn);
 
         pillRecBtn = new TextView(this);
+        pillRecBtn.setSingleLine(true);
         pillRecBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         pillRecBtn.setTypeface(Typeface.DEFAULT_BOLD);
         pillRecBtn.setTextColor(Color.WHITE);
@@ -1039,6 +1047,24 @@ public class OverlayBotService extends Service {
                     sel ? 0xFFFFF59D : 0xFF512DA8,
                     dp(1), dp(8)));
         }
+    }
+
+    private void updateOverlayBounds(BotConfig cfg, int realW, int realH) {
+        if (rootOverlay != null && rootOverlay.getVisibility() == View.VISIBLE
+                && rootOverlay.getWidth() > 0 && realW > 100 && realH > 100) {
+            int w = Math.max(realW, realH);
+            int h = Math.min(realW, realH);
+            try {
+                rootOverlay.getLocationOnScreen(overlayLoc);
+                cfg.overlayNx0 = (overlayLoc[0] / (float) w) - 0.01f;
+                cfg.overlayNy0 = (overlayLoc[1] / (float) h) - 0.01f;
+                cfg.overlayNx1 = ((overlayLoc[0] + rootOverlay.getWidth()) / (float) w) + 0.01f;
+                cfg.overlayNy1 = ((overlayLoc[1] + rootOverlay.getHeight()) / (float) h) + 0.01f;
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        cfg.overlayNx0 = -1f;
     }
 
     private void removeOverlay() {

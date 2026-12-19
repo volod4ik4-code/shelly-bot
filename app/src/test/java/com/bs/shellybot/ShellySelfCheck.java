@@ -17,7 +17,8 @@ public final class ShellySelfCheck {
         testSpawnMapPushAndNoStall();
         testBulletDodgeAndCrocodileAmbush();
         testRealUploadedGameplayFrames();
-        System.out.println("ALL SHELLY v1.4 DAMAGE-CURVE PRO SELF-CHECKS PASSED");
+        testRecordedShowdownVideoFrames();
+        System.out.println("ALL SHELLY v2.0 SHOWDOWN PRO SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -118,6 +119,78 @@ public final class ShellySelfCheck {
         assertTrue(d11.tapHyper, "f_11: Pro Shelly must pop Hypercharge first before blasting Boss!");
         ShellyBrain.Decision d11Next = brain.decide(o11, cfg, 1280f / 590f, 5500L);
         assertTrue(d11Next.fireSuper, "f_11 next tick: Pro Shelly must chain Super right after Hypercharge!");
+    }
+
+    private static void testRecordedShowdownVideoFrames() throws Exception {
+        File dir = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run_frames");
+        File t01 = new File(dir, "t_001.jpg");
+        File t05 = new File(dir, "t_005.jpg");
+        File t36 = new File(dir, "t_036.jpg");
+        File t48 = new File(dir, "t_048.jpg");
+        File t52 = new File(dir, "t_052.jpg");
+        File t53 = new File(dir, "t_053.jpg");
+        if (!t01.exists() || !t05.exists() || !t36.exists() || !t48.exists() || !t52.exists() || !t53.exists()) {
+            return;
+        }
+
+        BotConfig cfg = new BotConfig();
+        cfg.botEnabled = true;
+        cfg.mode = BotConfig.Mode.SURVIVAL;
+        cfg.autoPlayAgain = true;
+
+        // 1. t_001.jpg (3-2-1 intro screen): must NOT tap Exit!
+        ShellyVision.Observation o01 = analyzeImageFile(new ShellyVision(), t01, cfg);
+        assertTrue(!o01.hasExitBtn, "t_001: pre-match intro must NOT trigger Exit button");
+
+        // 2. t_005.jpg (acid rivers + red STOP/REC pill + 8500 Power Cube crates):
+        // Must lock onto Shelly (NOT bottom acid river!), detect ammo, ignore red pill & crates as enemies, farm crate!
+        ShellyVision.Observation o05 = analyzeImageFile(new ShellyVision(), t05, cfg);
+        assertTrue(o05.selfX >= 0.29f && o05.selfX <= 0.40f && o05.selfY >= 0.44f && o05.selfY <= 0.55f,
+                "t_005: Shelly must be tracked at ~(0.34, 0.50), not acid river; got (" + o05.selfX + "," + o05.selfY + ")");
+        assertTrue(o05.ammoCount >= 2, "t_005: Shelly ammo must be >=2, got " + o05.ammoCount);
+        assertTrue(!o05.hasExitBtn && o05.hasCombatHud, "t_005: alive frame must have combat HUD and NOT trigger Exit");
+        assertTrue(!o05.hasEnemy, "t_005: red STOP/REC overlay pill and wooden crates must NOT be enemies, got ("
+                + o05.enemyX + "," + o05.enemyY + ")");
+        assertTrue(o05.hasPowerBox, "t_005: nearby 8500 Power Cube crate must be detected as power box");
+
+        ShellyBrain survBrain = new ShellyBrain();
+        ShellyBrain.Decision d05 = survBrain.decide(o05, cfg, 1280f / 576f, 2000L);
+        assertTrue(!d05.tapGadget, "t_005: must NOT waste Gadget on a wooden Power Cube crate");
+        assertTrue(!"Тримаю дистанцію".equals(d05.status) && (d05.moveX > 0.10f || d05.moveY < 0.20f),
+                "t_005: SURVIVAL must farm crate instead of kiting backward; status=" + d05.status
+                        + " move=(" + d05.moveX + "," + d05.moveY + ")");
+
+        // 3. t_036.jpg (yellow damaged 5034 HP bar + 7820 crate + left poison gas):
+        ShellyVision.Observation o36 = analyzeImageFile(new ShellyVision(), t36, cfg);
+        assertTrue(o36.selfX >= 0.29f && o36.selfX <= 0.39f && o36.selfY >= 0.45f && o36.selfY <= 0.55f,
+                "t_036: damaged yellow HP Shelly must be tracked at ~(0.34, 0.50); got (" + o36.selfX + "," + o36.selfY + ")");
+        assertTrue(o36.ammoCount >= 2, "t_036: Shelly ammo must be >=2, got " + o36.ammoCount);
+        assertTrue(!o36.hasExitBtn, "t_036: alive damaged frame must NOT trigger Exit");
+        assertTrue(o36.hazardPushX > 0.10f, "t_036: left poison gas must push RIGHT (hazardPushX>0.10), got " + o36.hazardPushX);
+
+        // 4. t_048.jpg (Shelly inside left poison gas cloud): must detect gas and push RIGHT out of gas!
+        ShellyVision.Observation o48 = analyzeImageFile(new ShellyVision(), t48, cfg);
+        assertTrue(o48.inPoisonGas || o48.hazardPushX > 0.25f,
+                "t_048: poison gas on Shelly must set inPoisonGas or strong hazardPushX>0.25; inGas="
+                        + o48.inPoisonGas + " pushX=" + o48.hazardPushX);
+        ShellyBrain.Decision d48 = new ShellyBrain().decide(o48, cfg, 1280f / 576f, 4000L);
+        assertTrue(d48.moveX > 0.25f,
+                "t_048: Shelly inside left poison gas must run RIGHT out of gas (moveX>0.25), got moveX="
+                        + d48.moveX + " status=" + d48.status);
+
+        // 5. t_052.jpg & t_053.jpg ("Поражение" death screen with custom gray-purple "Выйти" button):
+        ShellyVision.Observation o52 = analyzeImageFile(new ShellyVision(), t52, cfg);
+        assertTrue(!o52.hasCombatHud && o52.hasExitBtn,
+                "t_052: Поражение death screen must have !hasCombatHud and hasExitBtn");
+        assertTrue(o52.exitBtnX >= 0.48f && o52.exitBtnX <= 0.56f && o52.exitBtnY >= 0.89f && o52.exitBtnY <= 0.96f,
+                "t_052: Exit button must be at bottom-center ~(0.52, 0.92), got (" + o52.exitBtnX + "," + o52.exitBtnY + ")");
+
+        ShellyVision.Observation o53 = analyzeImageFile(new ShellyVision(), t53, cfg);
+        assertTrue(!o53.hasCombatHud && o53.hasExitBtn,
+                "t_053: Поражение screen must detect bottom-center Выйти button");
+        ShellyBrain.Decision d53 = new ShellyBrain().decide(o53, cfg, 1280f / 576f, 6000L);
+        assertTrue(d53.tapPlayAgain && Math.abs(d53.playAgainX - 0.52f) < 0.05f,
+                "t_053: autoPlayAgain must tap Выйти button at x~0.52, got tap=" + d53.tapPlayAgain + " x=" + d53.playAgainX);
     }
 
     private static ShellyVision.Observation analyzeImageFile(ShellyVision vision, File file, BotConfig cfg) throws Exception {
