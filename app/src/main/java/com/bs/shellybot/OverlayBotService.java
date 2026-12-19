@@ -38,6 +38,7 @@ import android.widget.CompoundButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.nio.ByteBuffer;
 
@@ -64,11 +65,15 @@ public class OverlayBotService extends Service {
     private LinearLayout menuPanel;
     private RadarOverlayView radarView;
     private TextView pillPlayBtn;
+    private TextView pillRecBtn;
     private TextView pillTitleTv;
     private TextView menuToggleBtn;
+    private TextView menuRecordBtn;
     private TextView modeHintTv;
     private final TextView[] modeButtons = new TextView[BotConfig.Mode.values().length];
     private boolean menuExpanded = false;
+
+    private final ScreenRecorderHelper screenRecorder = new ScreenRecorderHelper();
 
     private MediaProjection mediaProjection;
     private VirtualDisplay virtualDisplay;
@@ -315,6 +320,9 @@ public class OverlayBotService extends Service {
     }
 
     private void releaseProjection() {
+        if (screenRecorder.isRecording()) {
+            screenRecorder.stop(this);
+        }
         if (virtualDisplay != null) {
             try { virtualDisplay.release(); } catch (Throwable ignored) {}
             virtualDisplay = null;
@@ -610,6 +618,24 @@ public class OverlayBotService extends Service {
         gearTv.setOnTouchListener(dragOrToggleMenu);
 
         topPill.addView(pillPlayBtn);
+
+        pillRecBtn = new TextView(this);
+        pillRecBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        pillRecBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        pillRecBtn.setTextColor(Color.WHITE);
+        pillRecBtn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        pillRecBtn.setVisibility(View.GONE);
+        pillRecBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleScreenRecording();
+            }
+        });
+        LinearLayout.LayoutParams recPillLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        recPillLp.leftMargin = dp(6);
+        topPill.addView(pillRecBtn, recPillLp);
+
         topPill.addView(pillTitleTv);
         topPill.addView(gearTv);
         rootOverlay.addView(topPill);
@@ -772,6 +798,23 @@ public class OverlayBotService extends Service {
                     }
                 }));
 
+        menuRecordBtn = new TextView(this);
+        menuRecordBtn.setGravity(Gravity.CENTER);
+        menuRecordBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        menuRecordBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        menuRecordBtn.setTextColor(Color.WHITE);
+        menuRecordBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams recLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        recLp.topMargin = dp(8);
+        menuRecordBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleScreenRecording();
+            }
+        });
+        body.addView(menuRecordBtn, recLp);
+
         TextView closeBtn = new TextView(this);
         closeBtn.setText("✕ Закрити меню");
         closeBtn.setGravity(Gravity.CENTER);
@@ -826,9 +869,30 @@ public class OverlayBotService extends Service {
         }
     }
 
+    private void toggleScreenRecording() {
+        if (screenRecorder.isRecording()) {
+            String saved = screenRecorder.stop(this);
+            Toast.makeText(this, "Відео збережено: " + saved, Toast.LENGTH_LONG).show();
+            refreshUiLabels();
+            return;
+        }
+        int[] size = getTrueDisplaySizeAndDpi();
+        String err = screenRecorder.start(this, mediaProjection, size[0], size[1], size[2]);
+        if (err != null) {
+            Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+        } else {
+            // Collapse menu immediately so recording captures clean gameplay
+            menuExpanded = false;
+            if (menuPanel != null) menuPanel.setVisibility(View.GONE);
+            Toast.makeText(this, "🔴 Запис екрану почався (у Movies/ShellyBot)", Toast.LENGTH_SHORT).show();
+        }
+        refreshUiLabels();
+    }
+
     private void refreshUiLabels() {
         if (rootOverlay == null) return;
         BotConfig cfg = BotConfig.get();
+        boolean rec = screenRecorder.isRecording();
 
         if (pillPlayBtn != null) {
             pillPlayBtn.setText(cfg.botEnabled ? "⏹ СТОП" : "▶ СТАРТ");
@@ -836,6 +900,24 @@ public class OverlayBotService extends Service {
                     cfg.botEnabled ? 0xFFC62828 : 0xFF2E7D32,
                     cfg.botEnabled ? 0xFFFF8A80 : 0xFF69F0AE,
                     dp(1), dp(12)));
+        }
+        if (pillRecBtn != null) {
+            pillRecBtn.setVisibility(rec ? View.VISIBLE : View.GONE);
+            if (rec) {
+                int sec = screenRecorder.getElapsedSeconds();
+                pillRecBtn.setText(String.format(java.util.Locale.US, "🔴 %02d:%02d", sec / 60, sec % 60));
+                pillRecBtn.setBackground(roundRect(0xFFB71C1C, 0xFFFF8A80, dp(1), dp(12)));
+            }
+        }
+        if (menuRecordBtn != null) {
+            if (rec) {
+                int sec = screenRecorder.getElapsedSeconds();
+                menuRecordBtn.setText(String.format(java.util.Locale.US, "⏹ Зупинити зйомку (%02d:%02d)", sec / 60, sec % 60));
+                menuRecordBtn.setBackground(roundRect(0xFFC62828, 0xFFFF8A80, dp(1), dp(8)));
+            } else {
+                menuRecordBtn.setText("🎥 Зйомка екрану (MP4 у Галерею)");
+                menuRecordBtn.setBackground(roundRect(0xFF1565C0, 0xFF64B5F6, dp(1), dp(8)));
+            }
         }
         if (pillTitleTv != null) {
             pillTitleTv.setText("Шеллі • " + cfg.liveStatus);
