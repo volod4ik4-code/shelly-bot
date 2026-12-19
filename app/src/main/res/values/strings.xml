@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Shelly Bot</string>
+    <string name="accessibility_label">Shelly Bot (Джойстик BS)</string>
+    <string name="accessibility_desc">Відстежує відкриття Brawl Stars для показу кнопки меню зверху та керує віртуальними джойстиками Шеллі під час матчу.</string>
+    <string name="default_github_repo"></string>
+</resources>

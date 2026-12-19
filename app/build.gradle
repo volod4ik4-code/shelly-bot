@@ -1,0 +1,19 @@
+apply plugin: "com.android.application"
+
+android {
+    namespace "com.bs.shellybot"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.bs.shellybot"
+        minSdk 24
+        targetSdk 33
+        versionCode 1
+        versionName "1.0"
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
