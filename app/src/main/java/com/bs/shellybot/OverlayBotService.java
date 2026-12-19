@@ -208,7 +208,7 @@ public class OverlayBotService extends Service {
                     : new Notification.Builder(this);
 
             Notification notif = nb
-                    .setContentTitle("Shelly Bot v1.3 активний")
+                    .setContentTitle("Shelly Bot v" + getAppVersionName() + " активний")
                     .setContentText("Про-Шеллі: Гаджет, Гіперзаряд, Кайт і Ульта")
                     .setSmallIcon(android.R.drawable.ic_media_play)
                     .setContentIntent(pi)
@@ -675,7 +675,7 @@ public class OverlayBotService extends Service {
         card.setPadding(dp(12), dp(10), dp(12), dp(10));
 
         TextView header = new TextView(this);
-        header.setText("🟣 Shelly Bot PRO (Шеллі 3 Прайм)");
+        header.setText("🟣 Shelly Bot PRO v" + getAppVersionName() + " (Шеллі 3 Прайм)");
         header.setTextColor(0xFFFFD54F);
         header.setTypeface(Typeface.DEFAULT_BOLD);
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -937,7 +937,7 @@ public class OverlayBotService extends Service {
             }
         }
         if (pillTitleTv != null) {
-            pillTitleTv.setText("Шеллі • " + cfg.liveStatus);
+            pillTitleTv.setText("Шеллі v" + getAppVersionName() + " • " + cfg.liveStatus);
         }
         if (menuToggleBtn != null) {
             menuToggleBtn.setText(cfg.botEnabled ? "⏹ ЗУПИНИТИ БОТА" : "▶ ЗАПУСТИТИ ПРО-ШЕЛЛІ");
@@ -975,6 +975,15 @@ public class OverlayBotService extends Service {
         gd.setCornerRadius(radiusPx);
         gd.setStroke(strokePx, strokeColor);
         return gd;
+    }
+
+    private String getAppVersionName() {
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (pi.versionName != null && !pi.versionName.isEmpty()) return pi.versionName;
+        } catch (Throwable ignored) {
+        }
+        return "?";
     }
 
     private int dp(int value) {
