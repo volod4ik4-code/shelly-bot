@@ -7,6 +7,7 @@ import android.graphics.ImageFormat;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.net.Uri;
@@ -40,8 +41,14 @@ public final class ScreenRecorderHelper {
     private boolean recording = false;
     private int recW = 0;
     private int recH = 0;
+    private int inputStride = 0;
+    private int inputSliceH = 0;
+    private int chosenColorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
     private long startNs = 0L;
     private long lastPtsUs = -1L;
+    private int framesQueued = 0;
+    private int encodedSamples = 0;
+    private String lastError = "";
     private String lastSavedLabel = "";
 
     private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
@@ -69,22 +76,37 @@ public final class ScreenRecorderHelper {
 
     public String start(Context ctx, int width, int height) {
         if (recording) return null;
-        int w = Math.max(320, width) & ~1;
-        int h = Math.max(144, height) & ~1;
+        // Align to 16px so hardware H.264 encoders (Exynos/Snapdragon) have clean stride/slice-height
+        int w = Math.max(320, width) & ~15;
+        int h = Math.max(144, height) & ~15;
 
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         String fileName = "shelly_bot_" + stamp + ".mp4";
 
         try {
+            chosenColorFormat = pickColorFormat();
             MediaFormat fmt = MediaFormat.createVideoFormat(MIME_AVC, w, h);
-            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
+            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, chosenColorFormat);
             fmt.setInteger(MediaFormat.KEY_BIT_RATE, 1_500_000);
             fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 10);
-            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
 
             codec = MediaCodec.createEncoderByType(MIME_AVC);
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             codec.start();
+
+            inputStride = w;
+            inputSliceH = h;
+            try {
+                MediaFormat inFmt = codec.getInputFormat();
+                if (inFmt.containsKey(MediaFormat.KEY_STRIDE)) {
+                    inputStride = Math.max(w, inFmt.getInteger(MediaFormat.KEY_STRIDE));
+                }
+                if (inFmt.containsKey(MediaFormat.KEY_SLICE_HEIGHT)) {
+                    inputSliceH = Math.max(h, inFmt.getInteger(MediaFormat.KEY_SLICE_HEIGHT));
+                }
+            } catch (Throwable ignored) {
+            }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContentResolver cr = ctx.getContentResolver();
@@ -102,7 +124,7 @@ public final class ScreenRecorderHelper {
                     throw new IllegalStateException("Не вдалося відкрити файл для запису");
                 }
                 muxer = new MediaMuxer(pfd.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-                lastSavedLabel = "Галерея → Movies/ShellyBot/" + fileName;
+                lastSavedLabel = "Movies/ShellyBot/" + fileName;
             } else {
                 File dir = new File(ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ShellyBot");
                 if (!dir.exists()) dir.mkdirs();
@@ -115,6 +137,9 @@ public final class ScreenRecorderHelper {
             recH = h;
             trackIndex = -1;
             muxerStarted = false;
+            framesQueued = 0;
+            encodedSamples = 0;
+            lastError = "";
             startNs = System.nanoTime();
             lastPtsUs = -1L;
             recording = true;
@@ -131,32 +156,41 @@ public final class ScreenRecorderHelper {
     public void encodeFrame(int[] argb, int srcW, int srcH) {
         if (!recording || codec == null || argb == null || srcW < 2 || srcH < 2) return;
         try {
-            int inIdx = codec.dequeueInputBuffer(5000L);
+            int inIdx = codec.dequeueInputBuffer(10_000L);
             if (inIdx >= 0) {
-                Image img = codec.getInputImage(inIdx);
-                if (img != null && img.getFormat() == ImageFormat.YUV_420_888) {
-                    fillYuv420Image(img, argb, srcW, srcH, recW, recH);
-                    long ptsUs = Math.max(0L, (System.nanoTime() - startNs) / 1000L);
-                    if (ptsUs <= lastPtsUs) {
-                        ptsUs = lastPtsUs + 33_333L;
+                long ptsUs = Math.max(0L, (System.nanoTime() - startNs) / 1000L);
+                if (ptsUs <= lastPtsUs) {
+                    ptsUs = lastPtsUs + 33_333L;
+                }
+                lastPtsUs = ptsUs;
+
+                int bytes = 0;
+                if (chosenColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
+                    Image img = codec.getInputImage(inIdx);
+                    if (img != null && img.getFormat() == ImageFormat.YUV_420_888) {
+                        fillYuv420Image(img, argb, srcW, srcH, recW, recH);
+                        bytes = recW * recH * 3 / 2;
                     }
-                    lastPtsUs = ptsUs;
-                    codec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0);
                 } else {
                     ByteBuffer buf = codec.getInputBuffer(inIdx);
                     if (buf != null) {
-                        int bytes = fillNv12Buffer(buf, argb, srcW, srcH, recW, recH);
-                        long ptsUs = Math.max(0L, (System.nanoTime() - startNs) / 1000L);
-                        if (ptsUs <= lastPtsUs) {
-                            ptsUs = lastPtsUs + 33_333L;
+                        if (chosenColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) {
+                            bytes = fillI420Buffer(buf, argb, srcW, srcH, recW, recH, inputStride, inputSliceH);
+                        } else {
+                            bytes = fillNv12Buffer(buf, argb, srcW, srcH, recW, recH, inputStride, inputSliceH);
                         }
-                        lastPtsUs = ptsUs;
-                        codec.queueInputBuffer(inIdx, 0, bytes, ptsUs, 0);
                     }
+                }
+                if (bytes > 0) {
+                    codec.queueInputBuffer(inIdx, 0, bytes, ptsUs, 0);
+                    framesQueued++;
+                } else {
+                    codec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0);
                 }
             }
             drainEncoder(false);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
         }
     }
 
@@ -166,16 +200,28 @@ public final class ScreenRecorderHelper {
         String saved = lastSavedLabel;
         try {
             if (codec != null) {
-                int inIdx = codec.dequeueInputBuffer(10_000L);
+                int inIdx = codec.dequeueInputBuffer(15_000L);
                 if (inIdx >= 0) {
                     long ptsUs = lastPtsUs < 0 ? 0L : lastPtsUs + 33_333L;
                     codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                 }
                 drainEncoder(true);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
         }
+        int finalSamples = encodedSamples;
+        int finalQueued = framesQueued;
+        boolean hadMuxer = muxerStarted;
         releaseAll();
+
+        if (!hadMuxer || finalSamples <= 0) {
+            deleteOutputFile(ctx);
+            startNs = 0L;
+            lastPtsUs = -1L;
+            return "ПОМИЛКА: 0 кадрів (всього подано " + finalQueued
+                    + (lastError.isEmpty() ? "" : ", " + lastError) + ")";
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaUri != null) {
             try {
@@ -188,13 +234,45 @@ public final class ScreenRecorderHelper {
         }
         startNs = 0L;
         lastPtsUs = -1L;
-        return saved;
+        return saved + " (" + finalSamples + " кадрів)";
+    }
+
+    private static int pickColorFormat() {
+        try {
+            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo info : list.getCodecInfos()) {
+                if (!info.isEncoder()) continue;
+                boolean supportsAvc = false;
+                for (String t : info.getSupportedTypes()) {
+                    if (MIME_AVC.equalsIgnoreCase(t)) {
+                        supportsAvc = true;
+                        break;
+                    }
+                }
+                if (!supportsAvc) continue;
+                MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(MIME_AVC);
+                boolean hasPlanar = false;
+                for (int cf : caps.colorFormats) {
+                    if (cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) {
+                        return cf;
+                    }
+                    if (cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) {
+                        hasPlanar = true;
+                    }
+                }
+                if (hasPlanar) {
+                    return MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible;
     }
 
     private void drainEncoder(boolean waitForEos) {
         if (codec == null || muxer == null) return;
         long timeoutUs = waitForEos ? 10_000L : 0L;
-        for (int tries = 0; tries < (waitForEos ? 60 : 12); tries++) {
+        for (int tries = 0; tries < (waitForEos ? 80 : 16); tries++) {
             int outIdx = codec.dequeueOutputBuffer(bufferInfo, timeoutUs);
             if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 if (!waitForEos) break;
@@ -212,6 +290,7 @@ public final class ScreenRecorderHelper {
                         outBuf.position(bufferInfo.offset);
                         outBuf.limit(bufferInfo.offset + bufferInfo.size);
                         muxer.writeSampleData(trackIndex, outBuf, bufferInfo);
+                        encodedSamples++;
                     }
                 }
                 boolean eos = (bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
@@ -263,13 +342,17 @@ public final class ScreenRecorderHelper {
         }
     }
 
-    private static int fillNv12Buffer(ByteBuffer buf, int[] argb, int srcW, int srcH, int dstW, int dstH) {
+    private static int fillNv12Buffer(ByteBuffer buf, int[] argb, int srcW, int srcH,
+                                      int dstW, int dstH, int stride, int sliceH) {
         buf.clear();
-        int ySize = dstW * dstH;
-        int uvPos = ySize;
+        int cap = buf.capacity();
+        int ySize = stride * sliceH;
+        int totalNeeded = Math.min(cap, ySize + stride * (dstH >> 1));
         for (int j = 0; j < dstH; j++) {
             int sy = (j * srcH) / dstH;
             int srcOff = sy * srcW;
+            int yRow = j * stride;
+            int uvRow = ySize + (j >> 1) * stride;
             for (int i = 0; i < dstW; i++) {
                 int sx = (i * srcW) / dstW;
                 int px = argb[srcOff + sx];
@@ -277,18 +360,62 @@ public final class ScreenRecorderHelper {
                 int g = (px >> 8) & 0xFF;
                 int b = px & 0xFF;
                 int y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                buf.put(j * dstW + i, (byte) clampByte(y));
+                int yPos = yRow + i;
+                if (yPos < cap) buf.put(yPos, (byte) clampByte(y));
                 if ((j & 1) == 0 && (i & 1) == 0) {
                     int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
                     int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                    buf.put(uvPos++, (byte) clampByte(u));
-                    buf.put(uvPos++, (byte) clampByte(v));
+                    int uvPos = uvRow + i;
+                    if (uvPos + 1 < cap) {
+                        buf.put(uvPos, (byte) clampByte(u));
+                        buf.put(uvPos + 1, (byte) clampByte(v));
+                    }
                 }
             }
         }
         buf.position(0);
-        buf.limit(uvPos);
-        return uvPos;
+        buf.limit(totalNeeded);
+        return totalNeeded;
+    }
+
+    private static int fillI420Buffer(ByteBuffer buf, int[] argb, int srcW, int srcH,
+                                      int dstW, int dstH, int stride, int sliceH) {
+        buf.clear();
+        int cap = buf.capacity();
+        int ySize = stride * sliceH;
+        int cStride = stride >> 1;
+        int cSliceH = sliceH >> 1;
+        int uStart = ySize;
+        int vStart = ySize + cStride * cSliceH;
+        int totalNeeded = Math.min(cap, vStart + cStride * (dstH >> 1));
+        for (int j = 0; j < dstH; j++) {
+            int sy = (j * srcH) / dstH;
+            int srcOff = sy * srcW;
+            int yRow = j * stride;
+            int cRow = (j >> 1) * cStride;
+            for (int i = 0; i < dstW; i++) {
+                int sx = (i * srcW) / dstW;
+                int px = argb[srcOff + sx];
+                int r = (px >> 16) & 0xFF;
+                int g = (px >> 8) & 0xFF;
+                int b = px & 0xFF;
+                int y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                int yPos = yRow + i;
+                if (yPos < cap) buf.put(yPos, (byte) clampByte(y));
+                if ((j & 1) == 0 && (i & 1) == 0) {
+                    int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                    int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                    int ci = i >> 1;
+                    int uPos = uStart + cRow + ci;
+                    int vPos = vStart + cRow + ci;
+                    if (uPos < cap) buf.put(uPos, (byte) clampByte(u));
+                    if (vPos < cap) buf.put(vPos, (byte) clampByte(v));
+                }
+            }
+        }
+        buf.position(0);
+        buf.limit(totalNeeded);
+        return totalNeeded;
     }
 
     private static int clampByte(int v) {
@@ -298,6 +425,12 @@ public final class ScreenRecorderHelper {
     private void cleanupFailed(Context ctx) {
         recording = false;
         releaseAll();
+        deleteOutputFile(ctx);
+        startNs = 0L;
+        lastPtsUs = -1L;
+    }
+
+    private void deleteOutputFile(Context ctx) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaUri != null) {
             try {
                 ctx.getContentResolver().delete(mediaUri, null, null);
@@ -312,8 +445,6 @@ public final class ScreenRecorderHelper {
             }
             legacyFile = null;
         }
-        startNs = 0L;
-        lastPtsUs = -1L;
     }
 
     private void releaseAll() {

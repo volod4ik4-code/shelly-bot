@@ -965,8 +965,8 @@ public class OverlayBotService extends Service {
         int[] size = getTrueDisplaySizeAndDpi();
         int rawW = Math.max(size[0], size[1]);
         int rawH = Math.min(size[0], size[1]);
-        int recW = Math.min(640, rawW) & ~1;
-        int recH = Math.max(240, (int) Math.round((double) recW * rawH / rawW)) & ~1;
+        int recW = Math.min(640, rawW) & ~15;
+        int recH = Math.max(240, (int) Math.round((double) recW * rawH / rawW)) & ~15;
         // Single VirtualDisplay pipeline: zero extra createVirtualDisplay() calls
         String err = screenRecorder.start(this, recW, recH);
         if (err != null) {
