@@ -188,9 +188,33 @@ public final class ShellySelfCheck {
         ShellyVision.Observation o53 = analyzeImageFile(new ShellyVision(), t53, cfg);
         assertTrue(!o53.hasCombatHud && o53.hasExitBtn,
                 "t_053: Поражение screen must detect bottom-center Выйти button");
-        ShellyBrain.Decision d53 = new ShellyBrain().decide(o53, cfg, 1280f / 576f, 6000L);
+        BotConfig defCfg = new BotConfig();
+        defCfg.botEnabled = true;
+        ShellyBrain.Decision d53 = new ShellyBrain().decide(o53, defCfg, 1280f / 576f, 6000L);
         assertTrue(d53.tapPlayAgain && Math.abs(d53.playAgainX - 0.52f) < 0.05f,
-                "t_053: autoPlayAgain must tap Выйти button at x~0.52, got tap=" + d53.tapPlayAgain + " x=" + d53.playAgainX);
+                "t_053: default BotConfig (autoPlayAgain=true) must tap Выйти button at x~0.52");
+
+        // 6. Point-blank Power Cube box spam when no enemy is inside 1.05 radar (even if distant enemy at 1.65 & 0 visible ammo):
+        ShellyVision.Observation boxClose = new ShellyVision.Observation();
+        boxClose.inMatch = true;
+        boxClose.hasPowerBox = true;
+        boxClose.boxDx = 0.05f;
+        boxClose.boxDy = 0.04f;
+        boxClose.boxRange = 0.25f;
+        boxClose.hasEnemy = true;
+        boxClose.enemyDx = 0.42f;
+        boxClose.enemyDy = 0f;
+        boxClose.enemyRange = 1.71f; // outside 1.05 radar!
+        boxClose.ammoCount = 0; // reloading — must still spam tap!
+
+        ShellyBrain spamBrain = new ShellyBrain();
+        BotConfig spamCfg = new BotConfig();
+        spamCfg.botEnabled = true;
+        ShellyBrain.Decision sp1 = spamBrain.decide(boxClose, spamCfg, 2.22f, 1000L);
+        ShellyBrain.Decision sp2 = spamBrain.decide(boxClose, spamCfg, 2.22f, 1140L);
+        ShellyBrain.Decision sp3 = spamBrain.decide(boxClose, spamCfg, 2.22f, 1280L);
+        assertTrue(sp1.spamAttack && sp1.fireAttack && sp2.spamAttack && sp3.spamAttack && sp1.moveX == 0f,
+                "Point-blank box with clear radar must spam auto-tap Attack every tick without movement lock");
     }
 
     private static ShellyVision.Observation analyzeImageFile(ShellyVision vision, File file, BotConfig cfg) throws Exception {

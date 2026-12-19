@@ -86,6 +86,10 @@ public final class ShellyVision {
     private float prevEnemyY;
     private float prevEnemyBarY;
 
+    private int liveHudStreak = 0;
+    private int noHudStreak = 0;
+    private boolean wasInLiveMatch = false;
+
     public static float computeShellyRange(float dx, float dy) {
         return (float) Math.hypot(dx / CONE_RADIUS_X, dy / CONE_RADIUS_Y);
     }
@@ -428,13 +432,34 @@ public final class ShellyVision {
 
         boolean isBlackLoading = sampleTotal > 0 && (darkCount / (float) sampleTotal) > 0.65f;
         detectPlayAgainButton(argb, width, height, obs);
-        // Only look for Showdown "Вийти"/"Выйти" when dead (no live combat HUD and no real overhead self-HUD!)
+
+        if (obs.hasLobbyPlayBtn || isBlackLoading) {
+            liveHudStreak = 0;
+            noHudStreak = 0;
+            wasInLiveMatch = false;
+        } else if (obs.hasCombatHud) {
+            liveHudStreak++;
+            noHudStreak = 0;
+            if (liveHudStreak >= 6) {
+                wasInLiveMatch = true;
+            }
+        } else {
+            noHudStreak++;
+        }
+
+        // Only look for Showdown "Вийти"/"Выйти" when dead (no live combat HUD!)
         if (!obs.hasLobbyPlayBtn && !obs.hasCombatHud && !isBlackLoading) {
             if (!bestSelfFound) {
                 detectShowdownBlueExitButton(argb, width, height, obs);
             }
             if (!obs.hasExitBtn) {
-                scanCustomGrayPurpleExitBox(argb, width, height, 0.492f, 0.892f, 0.546f, 0.955f, obs);
+                scanCustomExitBoxFloorIndependent(argb, width, height, obs);
+            }
+            // Fallback: if Shelly was actively fighting (combat HUD seen >=6 ticks) and HUD disappeared >=4 ticks, match ended!
+            if (!obs.hasExitBtn && wasInLiveMatch && noHudStreak >= 4) {
+                obs.hasExitBtn = true;
+                obs.exitBtnX = 0.520f;
+                obs.exitBtnY = 0.918f;
             }
         }
         boolean hasVisibleScreen = sampleTotal > 0 && (arenaToneCount / (float) sampleTotal) > 0.20f;
@@ -689,42 +714,58 @@ public final class ShellyVision {
         return false;
     }
 
-    private static boolean scanCustomGrayPurpleExitBox(int[] argb, int w, int h,
-                                                       float nx0, float ny0, float nx1, float ny1,
-                                                       Observation obs) {
-        int x0 = clampInt((int) (w * nx0), 0, w - 1);
-        int x1 = clampInt((int) (w * nx1), 0, w - 1);
-        int y0 = clampInt((int) (h * ny0), 0, h - 1);
-        int y1 = clampInt((int) (h * ny1), 0, h - 1);
-        int whiteHits = 0;
-        int bodyHits = 0;
-        int total = 0;
+    private static boolean scanCustomExitBoxFloorIndependent(int[] argb, int w, int h, Observation obs) {
+        // Works on ANY map floor color (purple, green gas, acid water, sand, bushes):
+        // Checks isolated white trapezoid border + "Выйти" text inside [0.492..0.546, 0.892..0.955]
+        // while rejecting wide pre-match intro text ("Каждый сам за себя!") that spills into [0.435..0.480] & [0.558..0.603].
+        int y0 = clampInt((int) (h * 0.892f), 0, h - 1);
+        int y1 = clampInt((int) (h * 0.955f), 0, h - 1);
+        int ix0 = clampInt((int) (w * 0.492f), 0, w - 1);
+        int ix1 = clampInt((int) (w * 0.546f), 0, w - 1);
+        int lx0 = clampInt((int) (w * 0.435f), 0, w - 1);
+        int lx1 = clampInt((int) (w * 0.480f), 0, w - 1);
+        int rx0 = clampInt((int) (w * 0.558f), 0, w - 1);
+        int rx1 = clampInt((int) (w * 0.603f), 0, w - 1);
+
+        int inWhite = 0;
+        int inTot = 0;
+        int outWhite = 0;
+        int outTot = 0;
         for (int y = y0; y <= y1; y++) {
             int row = y * w;
-            for (int x = x0; x <= x1; x++) {
-                total++;
-                int c = argb[row + x];
-                int r = (c >> 16) & 0xFF;
-                int g = (c >> 8) & 0xFF;
-                int b = c & 0xFF;
-                if (r > 155 && g > 145 && b > 165) {
-                    whiteHits++;
-                } else if (r >= 65 && r <= 160 && g >= 45 && g <= 135 && b >= 85 && b <= 180 && (b - g) >= 12) {
-                    bodyHits++;
-                }
+            for (int x = ix0; x <= ix1; x++) {
+                inTot++;
+                if (isNeutralWhiteUiPixel(argb[row + x])) inWhite++;
+            }
+            for (int x = lx0; x <= lx1; x++) {
+                outTot++;
+                if (isNeutralWhiteUiPixel(argb[row + x])) outWhite++;
+            }
+            for (int x = rx0; x <= rx1; x++) {
+                outTot++;
+                if (isNeutralWhiteUiPixel(argb[row + x])) outWhite++;
             }
         }
-        if (total > 0) {
-            float bodyRatio = bodyHits / (float) total;
-            float whiteRatio = whiteHits / (float) total;
-            if (bodyRatio >= 0.63f && whiteRatio >= 0.05f && whiteRatio <= 0.16f) {
+        if (inTot > 0 && outTot > 0) {
+            float inRatio = inWhite / (float) inTot;
+            float outRatio = outWhite / (float) outTot;
+            if (inRatio >= 0.045f && inRatio <= 0.195f && outRatio < 0.065f && inRatio > outRatio * 2.2f) {
                 obs.hasExitBtn = true;
                 obs.exitBtnX = 0.520f;
-                obs.exitBtnY = 0.924f;
+                obs.exitBtnY = 0.918f;
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean isNeutralWhiteUiPixel(int c) {
+        int r = (c >> 16) & 0xFF;
+        int g = (c >> 8) & 0xFF;
+        int b = c & 0xFF;
+        int max = Math.max(r, Math.max(g, b));
+        int min = Math.min(r, Math.min(g, b));
+        return r > 148 && g > 142 && b > 148 && (max - min) < 58;
     }
 
     private static void recordPowerBoxCandidate(Observation obs, float barNx, float barNy) {

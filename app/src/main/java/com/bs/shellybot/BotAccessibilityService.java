@@ -101,7 +101,18 @@ public class BotAccessibilityService extends AccessibilityService {
         int h = Math.min(screenW, screenH);
 
         if (d.tapPlayAgain) {
-            dispatchSingleTap(d.playAgainX * w, d.playAgainY * h, w, h);
+            dispatchUiButtonTap(d.playAgainX * w, d.playAgainY * h, w, h);
+            return;
+        }
+
+        // Rapid double-tap attack spam when standing point-blank on a Power Cube box with clear radar
+        if (d.spamAttack && !d.fireSuper && !d.tapGadget && !d.tapHyper && Math.hypot(d.moveX, d.moveY) <= 0.08f) {
+            float ax = clamp(cfg.attackX * w, 24f, w - 24f);
+            float ay = clamp(cfg.attackY * h, 24f, h - 24f);
+            GestureDescription.Builder sb = new GestureDescription.Builder();
+            addQuickTapStroke(sb, ax, ay, w, h, 0L);
+            addQuickTapStroke(sb, ax + 1f, ay + 1f, w, h, 75L);
+            sendGesture(sb.build(), now);
             return;
         }
 
@@ -177,9 +188,14 @@ public class BotAccessibilityService extends AccessibilityService {
         builder.addStroke(new GestureDescription.StrokeDescription(p, startMs, 50L));
     }
 
-    private void dispatchSingleTap(float rawX, float rawY, int w, int h) {
+    private void dispatchUiButtonTap(float rawX, float rawY, int w, int h) {
+        float x = clamp(rawX, 18f, w - 18f);
+        float y = clamp(rawY, 18f, h - 18f);
+        Path p = new Path();
+        p.moveTo(x, y);
+        p.lineTo(x + 0.5f, y + 0.5f);
         GestureDescription.Builder b = new GestureDescription.Builder();
-        addQuickTapStroke(b, rawX, rawY, w, h, 0L);
+        b.addStroke(new GestureDescription.StrokeDescription(p, 0L, 85L));
         sendGesture(b.build(), SystemClock.uptimeMillis());
     }
 

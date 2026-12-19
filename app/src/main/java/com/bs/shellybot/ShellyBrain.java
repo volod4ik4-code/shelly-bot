@@ -30,6 +30,7 @@ public final class ShellyBrain {
         public float superY;
 
         public boolean fireAttack;
+        public boolean spamAttack;
         public boolean autoTapAim;
         public float aimDx;
         public float aimDy;
@@ -103,10 +104,10 @@ public final class ShellyBrain {
             }
         }
 
-        // Dead in Showdown: tap bottom blue "Вийти" button first, then next screen taps yellow "Грати знову"
+        // Dead in Showdown: tap bottom "Вийти"/"Выйти" button every 950ms until lobby/yellow Play Again appears
         if (!obs.blindFallback && obs.hasExitBtn) {
             commandedMoveLastTick = false;
-            if (cfg.autoPlayAgain && (nowMs - lastPlayAgainTapMs) > 1500L) {
+            if (cfg.autoPlayAgain && (nowMs - lastPlayAgainTapMs) > 950L) {
                 lastPlayAgainTapMs = nowMs;
                 Decision ed = new Decision();
                 ed.active = true;
@@ -116,9 +117,7 @@ public final class ShellyBrain {
                 ed.status = "Вихід із ШД...";
                 return ed;
             }
-            if (cfg.autoDetectMatch || cfg.autoPlayAgain) {
-                return Decision.idle("Вихід із ШД...");
-            }
+            return Decision.idle("Вихід із ШД...");
         }
 
         if (cfg.autoDetectMatch && !obs.blindFallback && !obs.inMatch) {
@@ -184,7 +183,10 @@ public final class ShellyBrain {
         float my;
         String stateLabel;
 
-        if (obs.hasThreat) {
+        boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
+        boolean spammingCloseBox = !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 0.48f;
+
+        if (obs.hasThreat && !spammingCloseBox) {
             float tpx = obs.threatDx * aspect;
             float tpy = obs.threatDy;
             if (nowMs > dodgeLockUntilMs) {
@@ -201,7 +203,7 @@ public final class ShellyBrain {
             my = tpx * dodgeSign + tpy * radialBias;
             d.longHoldMove = false;
             stateLabel = "Ухиляння!";
-        } else if (!obs.hasEnemy && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 1.25f) {
+        } else if (!enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 1.25f) {
             stateLabel = applyPowerBoxFarmMove(obs, aspect, d);
             mx = d.moveX;
             my = d.moveY;
@@ -270,7 +272,9 @@ public final class ShellyBrain {
         } else if (d.fireSuper) {
             stateLabel = "💥 УЛЬТА ВПРИТУЛ (6480)!";
         } else if (d.fireAttack && !obs.hasThreat) {
-            if (!obs.hasEnemy && obs.hasPowerBox) {
+            if (d.spamAttack) {
+                stateLabel = "💥 СПАМ БАНКИ!";
+            } else if (!enemyInRadar && obs.hasPowerBox) {
                 stateLabel = "Ламаю банку (3400)!";
             } else {
                 stateLabel = obs.enemyRange <= KILL_ZONE_RANGE ? "💥 ВПРИТУЛ (3400)!" :
@@ -390,13 +394,14 @@ public final class ShellyBrain {
         float len = Math.max(0.001f, (float) Math.hypot(bx, by));
         bx /= len;
         by /= len;
-        if (obs.boxRange > 0.30f) {
+        // Stop holding movement once nearly point-blank (<=0.38) so rapid attack-spam fires unblocked!
+        if (obs.boxRange > 0.38f) {
             out.moveX = bx;
             out.moveY = by;
-            out.longHoldMove = obs.boxRange > 0.42f;
+            out.longHoldMove = obs.boxRange > 0.52f;
         } else {
-            out.moveX = bx * 0.25f;
-            out.moveY = by * 0.25f;
+            out.moveX = 0f;
+            out.moveY = 0f;
             out.longHoldMove = false;
         }
         return "Фарм банки 🟩";
@@ -447,27 +452,36 @@ public final class ShellyBrain {
     private void evaluateShellyDamageCurveFire(ShellyVision.Observation obs, BotConfig cfg, float aspect,
                                                boolean hyperActive, boolean gadgetActive,
                                                long nowMs, Decision d) {
-        if (!obs.hasEnemy) {
-            // Farm Showdown Power Cube box with normal Attack ONLY (never waste Super/Gadget/Hypercharge on a crate!)
-            if (obs.hasPowerBox && !obs.inPoisonGas && (nowMs - lastFireMs) >= 420L) {
-                int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
-                if (liveAmmo > 0 && (obs.boxRange <= 0.46f || (obs.boxRange <= 0.65f && liveAmmo >= 3))) {
-                    float bdx = obs.boxDx * aspect;
-                    float bdy = obs.boxDy;
-                    float mag = (float) Math.hypot(bdx, bdy);
-                    if (mag > 0.001f) {
-                        d.aimDx = bdx / mag;
-                        d.aimDy = bdy / mag;
-                    } else {
-                        d.aimDx = 1f;
-                        d.aimDy = 0f;
-                    }
-                    d.autoTapAim = obs.boxRange <= 0.38f;
-                    d.fireAttack = true;
-                    virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
-                    lastFireMs = nowMs;
-                }
+        boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
+        if (!enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas) {
+            // Almost point-blank to Power Cube box with ZERO enemies in radar -> NONSTOP ATTACK SPAM!
+            if (obs.boxRange <= 0.48f) {
+                d.autoTapAim = true;
+                d.fireAttack = true;
+                d.spamAttack = true;
+                virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
+                lastFireMs = nowMs;
+                return;
             }
+            // Approaching box (0.48..0.66) with full magazine -> start chipping while walking in
+            int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
+            if (obs.boxRange <= 0.66f && liveAmmo >= 3 && (nowMs - lastFireMs) >= 380L) {
+                float bdx = obs.boxDx * aspect;
+                float bdy = obs.boxDy;
+                float mag = (float) Math.hypot(bdx, bdy);
+                d.aimDx = mag > 0.001f ? (bdx / mag) : 1f;
+                d.aimDy = mag > 0.001f ? (bdy / mag) : 0f;
+                d.autoTapAim = false;
+                d.fireAttack = true;
+                virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
+                lastFireMs = nowMs;
+                return;
+            }
+            if (!obs.hasEnemy) {
+                return;
+            }
+        }
+        if (!obs.hasEnemy) {
             return;
         }
         // In AMBUSH bush, hold stealth completely until enemy enters close kill-zone (never reveal for 680 dmg!)

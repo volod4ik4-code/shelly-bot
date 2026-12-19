@@ -28,7 +28,7 @@ public final class BotConfig {
     public volatile boolean autoSuper = true;
     public volatile boolean autoGadget = true;
     public volatile boolean autoHyper = true;
-    public volatile boolean autoPlayAgain = false;
+    public volatile boolean autoPlayAgain = true;
     public volatile boolean showRadar = false;
     public volatile boolean highDodge = true;
     public volatile boolean aimSwipe = true;
@@ -126,7 +126,7 @@ public final class BotConfig {
         autoSuper = sp.getBoolean("autoSuper", true);
         autoGadget = sp.getBoolean("autoGadget", true);
         autoHyper = sp.getBoolean("autoHyper", true);
-        autoPlayAgain = sp.getBoolean("autoPlayAgain", false);
+        autoPlayAgain = sp.getBoolean("autoPlayAgain_v2", true);
         showRadar = sp.getBoolean("showRadar", false);
         highDodge = sp.getBoolean("highDodge", true);
         aimSwipe = sp.getBoolean("aimSwipe", true);
@@ -150,7 +150,7 @@ public final class BotConfig {
                 .putBoolean("autoSuper", autoSuper)
                 .putBoolean("autoGadget", autoGadget)
                 .putBoolean("autoHyper", autoHyper)
-                .putBoolean("autoPlayAgain", autoPlayAgain)
+                .putBoolean("autoPlayAgain_v2", autoPlayAgain)
                 .putBoolean("showRadar", showRadar)
                 .putBoolean("highDodge", highDodge)
                 .putBoolean("aimSwipe", aimSwipe)
