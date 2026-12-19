@@ -51,9 +51,8 @@ public class OverlayBotService extends Service {
 
     private static final String CHANNEL_ID = "shelly_bot_bg";
     private static final int NOTIF_ID = 101;
-    // ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE constant value in API 34
     private static final int FGS_TYPE_SPECIAL_USE = 1 << 30;
-    private static final long TICK_MS = 180L;
+    private static final long TICK_MS = 135L;
 
     private static volatile OverlayBotService instance;
 
@@ -63,6 +62,7 @@ public class OverlayBotService extends Service {
     private WindowManager.LayoutParams overlayParams;
     private LinearLayout rootOverlay;
     private LinearLayout menuPanel;
+    private RadarOverlayView radarView;
     private TextView pillPlayBtn;
     private TextView pillTitleTv;
     private TextView menuToggleBtn;
@@ -124,6 +124,7 @@ public class OverlayBotService extends Service {
         displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         startForegroundSafe(false);
         setupOverlayIfPermitted();
+        syncRadarOverlay();
         loopRunning = true;
         mainHandler.postDelayed(botTickRunnable, TICK_MS);
     }
@@ -142,7 +143,6 @@ public class OverlayBotService extends Service {
                 int code = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
                 Intent data = intent.getParcelableExtra(EXTRA_RESULT_DATA);
                 if (code != 0 && data != null) {
-                    // Upgrade FGS type to MEDIA_PROJECTION right after user consent (Android 14 requirement)
                     startForegroundSafe(true);
                     initMediaProjectionSafe(code, data);
                 } else {
@@ -155,6 +155,7 @@ public class OverlayBotService extends Service {
             startForegroundSafe(mediaProjection != null);
         }
         updateOverlayVisibility();
+        syncRadarOverlay();
         refreshUiLabels();
         return START_STICKY;
     }
@@ -168,6 +169,7 @@ public class OverlayBotService extends Service {
             acc.releaseMovementIfHeld();
         }
         releaseProjection();
+        removeRadarOverlay();
         removeOverlay();
         if (instance == this) {
             instance = null;
@@ -200,8 +202,8 @@ public class OverlayBotService extends Service {
                     : new Notification.Builder(this);
 
             Notification notif = nb
-                    .setContentTitle("Shelly Bot активний")
-                    .setContentText("Кнопка меню Шеллі готова зверху екрана")
+                    .setContentTitle("Shelly Bot v1.3 активний")
+                    .setContentText("Про-Шеллі: Гаджет, Гіперзаряд, Кайт і Ульта")
                     .setSmallIcon(android.R.drawable.ic_media_play)
                     .setContentIntent(pi)
                     .setOngoing(true)
@@ -223,7 +225,6 @@ public class OverlayBotService extends Service {
             }
         } catch (Throwable ignored) {
             try {
-                // Fallback without explicit FGS type on older/modified OEM ROMs
                 Notification notif = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                         ? new Notification.Builder(this, CHANNEL_ID)
                         : new Notification.Builder(this))
@@ -264,10 +265,6 @@ public class OverlayBotService extends Service {
         }
     }
 
-    /**
-     * Android 14 safe rotation handler: reuses existing VirtualDisplay via resize() + setSurface()
-     * instead of calling createVirtualDisplay() a second time (which throws SecurityException on API 34).
-     */
     private void ensureCaptureSurface(int realW, int realH, int dpi) {
         if (mediaProjection == null || realW < 100 || realH < 100) return;
         int targetW;
@@ -319,24 +316,15 @@ public class OverlayBotService extends Service {
 
     private void releaseProjection() {
         if (virtualDisplay != null) {
-            try {
-                virtualDisplay.release();
-            } catch (Throwable ignored) {
-            }
+            try { virtualDisplay.release(); } catch (Throwable ignored) {}
             virtualDisplay = null;
         }
         if (imageReader != null) {
-            try {
-                imageReader.close();
-            } catch (Throwable ignored) {
-            }
+            try { imageReader.close(); } catch (Throwable ignored) {}
             imageReader = null;
         }
         if (mediaProjection != null) {
-            try {
-                mediaProjection.stop();
-            } catch (Throwable ignored) {
-            }
+            try { mediaProjection.stop(); } catch (Throwable ignored) {}
             mediaProjection = null;
         }
         capW = 0;
@@ -347,6 +335,7 @@ public class OverlayBotService extends Service {
     private void runSingleTick() {
         BotConfig cfg = BotConfig.get();
         updateOverlayVisibility();
+        syncRadarOverlay();
 
         boolean allowedOnScreen = !cfg.onlyShowInGame || BotAccessibilityService.isGameInForeground();
         BotAccessibilityService acc = BotAccessibilityService.getInstance();
@@ -354,6 +343,9 @@ public class OverlayBotService extends Service {
         if (!cfg.botEnabled || !allowedOnScreen || menuExpanded) {
             if (acc != null) {
                 acc.releaseMovementIfHeld();
+            }
+            if (radarView != null) {
+                radarView.updateTelemetry(null, null);
             }
             if (menuExpanded && cfg.botEnabled) {
                 cfg.liveStatus = "Меню (пауза)";
@@ -391,14 +383,19 @@ public class OverlayBotService extends Service {
         }
 
         if (obs == null) {
-            // Never freeze Shelly: smoothly run blind patrol + weave + shotgun check!
             obs = new ShellyVision.Observation();
             obs.blindFallback = true;
             obs.inMatch = true;
         }
 
-        ShellyBrain.Decision decision = brain.decide(obs, cfg, now);
+        float aspect = Math.max(realW, realH) / (float) Math.max(1, Math.min(realW, realH));
+        ShellyBrain.Decision decision = brain.decide(obs, cfg, aspect, now);
         cfg.liveStatus = decision.status;
+
+        if (radarView != null) {
+            radarView.updateTelemetry(obs, decision);
+        }
+
         acc.applyDecision(decision, realW, realH, cfg);
         refreshUiLabels();
     }
@@ -437,18 +434,11 @@ public class OverlayBotService extends Service {
             return false;
         } finally {
             if (img != null) {
-                try {
-                    img.close();
-                } catch (Throwable ignored) {
-                }
+                try { img.close(); } catch (Throwable ignored) {}
             }
         }
     }
 
-    /**
-     * Queries DisplayManager directly so live Portrait vs Landscape rotation on Android 11-14
-     * is always accurate (unlike Service Resources which stay cached in boot portrait orientation).
-     */
     private int[] getTrueDisplaySizeAndDpi() {
         Display disp = displayManager != null ? displayManager.getDisplay(Display.DEFAULT_DISPLAY) : null;
         if (disp == null && windowManager != null) {
@@ -479,6 +469,40 @@ public class OverlayBotService extends Service {
 
     private boolean canDrawOverlays() {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this);
+    }
+
+    private void syncRadarOverlay() {
+        BotConfig cfg = BotConfig.get();
+        boolean wantRadar = cfg.showRadar && canDrawOverlays()
+                && (!cfg.onlyShowInGame || BotAccessibilityService.isGameInForeground());
+        if (wantRadar && radarView == null && windowManager != null) {
+            int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                    : WindowManager.LayoutParams.TYPE_PHONE;
+            WindowManager.LayoutParams rlp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    overlayType,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+            RadarOverlayView rv = new RadarOverlayView(this);
+            try {
+                windowManager.addView(rv, rlp);
+                radarView = rv;
+            } catch (Throwable ignored) {
+            }
+        } else if (!wantRadar && radarView != null) {
+            removeRadarOverlay();
+        }
+    }
+
+    private void removeRadarOverlay() {
+        if (radarView != null && windowManager != null) {
+            try { windowManager.removeView(radarView); } catch (Throwable ignored) {}
+            radarView = null;
+        }
     }
 
     private void setupOverlayIfPermitted() {
@@ -568,10 +592,7 @@ public class OverlayBotService extends Service {
                         if (dragged && rootOverlay != null) {
                             overlayParams.x = startParamX + dx;
                             overlayParams.y = Math.max(0, startParamY + dy);
-                            try {
-                                windowManager.updateViewLayout(rootOverlay, overlayParams);
-                            } catch (Throwable ignored) {
-                            }
+                            try { windowManager.updateViewLayout(rootOverlay, overlayParams); } catch (Throwable ignored) {}
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
@@ -595,7 +616,7 @@ public class OverlayBotService extends Service {
 
         menuPanel = buildMenuPanel();
         menuPanel.setVisibility(View.GONE);
-        LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(dp(295), WindowManager.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams menuLp = new LinearLayout.LayoutParams(dp(305), WindowManager.LayoutParams.WRAP_CONTENT);
         menuLp.topMargin = dp(6);
         rootOverlay.addView(menuPanel, menuLp);
 
@@ -618,7 +639,7 @@ public class OverlayBotService extends Service {
         card.setPadding(dp(12), dp(10), dp(12), dp(10));
 
         TextView header = new TextView(this);
-        header.setText("🟣 Shelly Bot — Боєць: ШЕЛЛІ");
+        header.setText("🟣 Shelly Bot PRO (Шеллі 3 Прайм)");
         header.setTextColor(0xFFFFD54F);
         header.setTypeface(Typeface.DEFAULT_BOLD);
         header.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -687,12 +708,49 @@ public class OverlayBotService extends Service {
         modeHintTv.setPadding(dp(2), dp(5), dp(2), dp(6));
         body.addView(modeHintTv);
 
-        body.addView(makeSwitch("Авто-Ульта Шеллі впритул", cfg.autoSuper,
+        body.addView(makeSwitch("🟢 Авто-Гаджет Шеллі", cfg.autoGadget,
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        cfg.autoGadget = checked;
+                        cfg.save(OverlayBotService.this);
+                    }
+                }));
+
+        body.addView(makeSwitch("🟣 Авто-Гіперзаряд Шеллі", cfg.autoHyper,
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        cfg.autoHyper = checked;
+                        cfg.save(OverlayBotService.this);
+                    }
+                }));
+
+        body.addView(makeSwitch("⚡ Авто-Ульта Шеллі (ланцюг)", cfg.autoSuper,
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override
                     public void onCheckedChanged(CompoundButton b, boolean checked) {
                         cfg.autoSuper = checked;
                         cfg.save(OverlayBotService.this);
+                    }
+                }));
+
+        body.addView(makeSwitch("🔄 Авто-нова гра (Фарм кубків)", cfg.autoPlayAgain,
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        cfg.autoPlayAgain = checked;
+                        cfg.save(OverlayBotService.this);
+                    }
+                }));
+
+        body.addView(makeSwitch("👁 Радар зору бота (лінії цілі)", cfg.showRadar,
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        cfg.showRadar = checked;
+                        cfg.save(OverlayBotService.this);
+                        syncRadarOverlay();
                     }
                 }));
 
@@ -710,24 +768,6 @@ public class OverlayBotService extends Service {
                     @Override
                     public void onCheckedChanged(CompoundButton b, boolean checked) {
                         cfg.aimSwipe = checked;
-                        cfg.save(OverlayBotService.this);
-                    }
-                }));
-
-        body.addView(makeSwitch("Авто-екран телефона (20:9)", cfg.autoPhoneLayout,
-                new CompoundButton.OnCheckedChangeListener() {
-                    @Override
-                    public void onCheckedChanged(CompoundButton b, boolean checked) {
-                        cfg.autoPhoneLayout = checked;
-                        cfg.save(OverlayBotService.this);
-                    }
-                }));
-
-        body.addView(makeSwitch("Авто-пауза на кнопці ГРАТИ в лобі", cfg.autoDetectMatch,
-                new CompoundButton.OnCheckedChangeListener() {
-                    @Override
-                    public void onCheckedChanged(CompoundButton b, boolean checked) {
-                        cfg.autoDetectMatch = checked;
                         cfg.save(OverlayBotService.this);
                     }
                 }));
@@ -801,7 +841,7 @@ public class OverlayBotService extends Service {
             pillTitleTv.setText("Шеллі • " + cfg.liveStatus);
         }
         if (menuToggleBtn != null) {
-            menuToggleBtn.setText(cfg.botEnabled ? "⏹ ЗУПИНИТИ БОТА" : "▶ ЗАПУСТИТИ БОТА НА ШЕЛЛІ");
+            menuToggleBtn.setText(cfg.botEnabled ? "⏹ ЗУПИНИТИ БОТА" : "▶ ЗАПУСТИТИ ПРО-ШЕЛЛІ");
             menuToggleBtn.setBackground(roundRect(
                     cfg.botEnabled ? 0xFFC62828 : 0xFF2E7D32,
                     cfg.botEnabled ? 0xFFFF8A80 : 0xFF69F0AE,
@@ -825,10 +865,7 @@ public class OverlayBotService extends Service {
 
     private void removeOverlay() {
         if (rootOverlay != null && windowManager != null) {
-            try {
-                windowManager.removeView(rootOverlay);
-            } catch (Throwable ignored) {
-            }
+            try { windowManager.removeView(rootOverlay); } catch (Throwable ignored) {}
             rootOverlay = null;
         }
     }

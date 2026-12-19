@@ -4,14 +4,14 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 public final class BotConfig {
-    private static final String PREFS = "shelly_bot_prefs_v2";
+    private static final String PREFS = "shelly_bot_prefs_v3";
     private static final BotConfig INSTANCE = new BotConfig();
 
     public enum Mode {
-        RUSH("⚡ Агресор (Впритул)", "Зигзаг на зближення, дробовик + Ульта впритул"),
-        BALANCED("⚖ Баланс (Кайт + Ухил)", "Середня дистанція Шеллі, стрейф і відхід на КД"),
-        AMBUSH("🌿 Кущовик (Засідка)", "Пошук кущів, хіл та вихід впритул із дробовиком"),
-        SURVIVAL("🛡 Виживання (Макс. ухил)", "Пріоритет ухиляння від куль і газу, бій для захисту");
+        RUSH("⚡ Агресор (Танк-бастер)", "Активний пуш упритул, Гаджет + Гіперзаряд + ланцюг Ульти"),
+        BALANCED("⚖ Про-Баланс (Кайт 3 Прайм)", "Набиття першої Ульти з дистанції, контроль кутів і патронів"),
+        AMBUSH("🌿 Крокодил (Кущі й Засідка)", "Терпляча гра від кущів і стін, вибуховий вихід упритул"),
+        SURVIVAL("🛡 Виживання (Шоудаун)", "Макс. ухиляння, обхід води й газу, бій на самозахисті");
 
         public final String title;
         public final String hint;
@@ -26,41 +26,39 @@ public final class BotConfig {
     public volatile boolean botEnabled = false;
     public volatile boolean autoDetectMatch = false;
     public volatile boolean autoSuper = true;
+    public volatile boolean autoGadget = true;
+    public volatile boolean autoHyper = true;
+    public volatile boolean autoPlayAgain = false;
+    public volatile boolean showRadar = false;
     public volatile boolean highDodge = true;
     public volatile boolean aimSwipe = true;
     public volatile boolean onlyShowInGame = false;
-    public volatile boolean autoPhoneLayout = true;
     public volatile String targetPackageFilter = "brawl,bs,nulls,rebirth,retro,magic,classic";
     public volatile String githubRepo = "";
     public volatile String lastExternalPackage = "";
     public volatile String liveStatus = "Готова";
 
-    public volatile float moveX = 0.14f;
-    public volatile float moveY = 0.75f;
-    public volatile float moveRadiusH = 0.155f;
+    // Calibrated directly from 1280x590 Brawl Stars phone gameplay recording
+    public volatile float moveX = 0.147f;
+    public volatile float moveY = 0.755f;
+    public volatile float moveRadiusH = 0.168f;
 
-    public volatile float attackX = 0.875f;
-    public volatile float attackY = 0.73f;
-    public volatile float attackRadiusH = 0.135f;
+    public volatile float attackX = 0.843f;
+    public volatile float attackY = 0.632f;
+    public volatile float attackRadiusH = 0.145f;
 
-    public volatile float superX = 0.775f;
-    public volatile float superY = 0.77f;
-    public volatile float superRadiusH = 0.125f;
+    public volatile float superX = 0.712f;
+    public volatile float superY = 0.737f;
+    public volatile float superRadiusH = 0.135f;
+
+    public volatile float hyperX = 0.644f;
+    public volatile float hyperY = 0.878f;
+
+    public volatile float gadgetX = 0.818f;
+    public volatile float gadgetY = 0.878f;
 
     public static BotConfig get() {
         return INSTANCE;
-    }
-
-    public float effectiveMoveX(int w, int h) {
-        return (autoPhoneLayout && w > h * 1.92f) ? 0.155f : moveX;
-    }
-
-    public float effectiveAttackX(int w, int h) {
-        return (autoPhoneLayout && w > h * 1.92f) ? 0.852f : attackX;
-    }
-
-    public float effectiveSuperX(int w, int h) {
-        return (autoPhoneLayout && w > h * 1.92f) ? 0.752f : superX;
     }
 
     public boolean isTransientSystemPackage(String pkg, String className) {
@@ -120,10 +118,13 @@ public final class BotConfig {
         }
         autoDetectMatch = sp.getBoolean("autoDetectMatch", false);
         autoSuper = sp.getBoolean("autoSuper", true);
+        autoGadget = sp.getBoolean("autoGadget", true);
+        autoHyper = sp.getBoolean("autoHyper", true);
+        autoPlayAgain = sp.getBoolean("autoPlayAgain", false);
+        showRadar = sp.getBoolean("showRadar", false);
         highDodge = sp.getBoolean("highDodge", true);
         aimSwipe = sp.getBoolean("aimSwipe", true);
         onlyShowInGame = sp.getBoolean("onlyShowInGame", false);
-        autoPhoneLayout = sp.getBoolean("autoPhoneLayout", true);
         targetPackageFilter = sp.getString("targetPackageFilter", "brawl,bs,nulls,rebirth,retro,magic,classic");
 
         String builtInRepo = "";
@@ -141,10 +142,13 @@ public final class BotConfig {
                 .putString("mode", mode.name())
                 .putBoolean("autoDetectMatch", autoDetectMatch)
                 .putBoolean("autoSuper", autoSuper)
+                .putBoolean("autoGadget", autoGadget)
+                .putBoolean("autoHyper", autoHyper)
+                .putBoolean("autoPlayAgain", autoPlayAgain)
+                .putBoolean("showRadar", showRadar)
                 .putBoolean("highDodge", highDodge)
                 .putBoolean("aimSwipe", aimSwipe)
                 .putBoolean("onlyShowInGame", onlyShowInGame)
-                .putBoolean("autoPhoneLayout", autoPhoneLayout)
                 .putString("targetPackageFilter", targetPackageFilter)
                 .putString("githubRepo", githubRepo == null ? "" : githubRepo.trim())
                 .apply();

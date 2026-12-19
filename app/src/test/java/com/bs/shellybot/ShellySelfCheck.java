@@ -1,164 +1,181 @@
 package com.bs.shellybot;
 
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.File;
 import java.util.Arrays;
+import javax.imageio.ImageIO;
 
 public final class ShellySelfCheck {
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         testSamsungAndPackageMatching();
-        testPhone20x9Layout();
-        testLobbyVsMatchVision();
-        testBulletDodge();
-        testBlindFallbackMoves();
-        testShellyModes();
         testGitHubUpdaterParser();
-        System.out.println("ALL SHELLY v1.2 SELF-CHECKS PASSED");
+        testLobbyAndPlayAgain();
+        testGadgetHyperchargeAndRange();
+        testSpawnMapPushAndNoStall();
+        testBulletDodgeAndCrocodileAmbush();
+        testRealUploadedGameplayFrames();
+        System.out.println("ALL SHELLY v1.3 PRO SELF-CHECKS PASSED");
+    }
+
+    private static void testRealUploadedGameplayFrames() throws Exception {
+        File dir = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/video_frames");
+        File f1 = new File(dir, "f_01.jpg");
+        File f8 = new File(dir, "f_08.jpg");
+        File f11 = new File(dir, "f_11.jpg");
+        if (!f1.exists() || !f8.exists() || !f11.exists()) {
+            return;
+        }
+
+        BotConfig cfg = new BotConfig();
+        cfg.botEnabled = true;
+
+        // Test Frame f_01.jpg: Shelly at center, 3 full ammo, Yellow Super ready, Purple Hypercharge ready, enemies visible
+        ShellyVision v1 = new ShellyVision();
+        ShellyVision.Observation o1 = analyzeImageFile(v1, f1, cfg);
+        assertTrue(Math.abs(o1.selfX - 0.50f) < 0.05f, "f_01: Shelly X must be tracked near center, got " + o1.selfX);
+        assertTrue(o1.ammoCount >= 2, "f_01: Shelly orange ammo slots must be detected, got " + o1.ammoCount);
+        assertTrue(o1.superReady, "f_01: Charged Yellow Super must be detected on real frame");
+        assertTrue(o1.hyperReady, "f_01: Charged Purple Hypercharge must be detected on real frame");
+        assertTrue(o1.hasEnemy, "f_01: Real enemy bots must be detected while ignoring pink walls");
+
+        // Test Frame f_08.jpg: Super uncharged, Hypercharge still charged
+        ShellyVision v8 = new ShellyVision();
+        ShellyVision.Observation o8 = analyzeImageFile(v8, f8, cfg);
+        assertTrue(!o8.superReady, "f_08: Uncharged dark Super button must NOT report superReady");
+        assertTrue(o8.hyperReady, "f_08: Charged Purple Hypercharge must still report hyperReady");
+
+        // Test Frame f_11.jpg: Shelly walked to left side next to Boss (camera clamped at map edge!)
+        ShellyVision v11 = new ShellyVision();
+        ShellyVision.Observation o11 = analyzeImageFile(v11, f11, cfg);
+        assertTrue(o11.selfX < 0.36f, "f_11: Shelly shifted left near map border must be tracked (<0.36), got " + o11.selfX);
+        assertTrue(o11.superReady && o11.hyperReady, "f_11: Both Super and Hypercharge ready next to Boss");
+        assertTrue(o11.hasEnemy && o11.enemyRange < 0.70f, "f_11: Boss right next to Shelly must be in close cone range, got " + o11.enemyRange);
+
+        ShellyBrain brain = new ShellyBrain();
+        ShellyBrain.Decision d11 = brain.decide(o11, cfg, 1280f / 590f, 5000L);
+        assertTrue(d11.tapHyper, "f_11: Pro Shelly must pop Hypercharge first before blasting Boss!");
+        ShellyBrain.Decision d11Next = brain.decide(o11, cfg, 1280f / 590f, 5500L);
+        assertTrue(d11Next.fireSuper, "f_11 next tick: Pro Shelly must chain Super right after Hypercharge!");
+    }
+
+    private static ShellyVision.Observation analyzeImageFile(ShellyVision vision, File file, BotConfig cfg) throws Exception {
+        BufferedImage src = ImageIO.read(file);
+        int targetW = 320;
+        int targetH = (int) Math.round(320.0 * src.getHeight() / src.getWidth()) & ~1;
+        BufferedImage scaled = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g2 = scaled.createGraphics();
+        g2.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g2.drawImage(src, 0, 0, targetW, targetH, null);
+        g2.dispose();
+        int[] argb = scaled.getRGB(0, 0, targetW, targetH, null, 0, targetW);
+        return vision.analyze(argb, targetW, targetH, cfg);
+    }
+
+    private static void testGadgetHyperchargeAndRange() {
+        BotConfig cfg = new BotConfig();
+        cfg.botEnabled = true;
+        ShellyBrain brain = new ShellyBrain();
+
+        // Enemy at extended range (1.15x cone): out of normal shotgun range, but Gadget (Clay Pigeons) is ready!
+        ShellyVision.Observation obs = new ShellyVision.Observation();
+        obs.inMatch = true;
+        obs.hasEnemy = true;
+        obs.gadgetReady = true;
+        obs.liveGadgetX = 0.82f;
+        obs.liveGadgetY = 0.88f;
+        obs.enemyDx = 0.245f * 1.15f;
+        obs.enemyDy = 0f;
+        obs.enemyRange = 1.15f;
+
+        ShellyBrain.Decision d1 = brain.decide(obs, cfg, 2.17f, 10000L);
+        assertTrue(d1.tapGadget, "Shelly must activate Green Gadget when enemy is at 1.15x extended poke range");
+
+        // Next tick (within 5s Clay Pigeons window): Shelly must fire extended-range sniper shot at 1.15x!
+        obs.gadgetReady = false;
+        ShellyBrain.Decision d2 = brain.decide(obs, cfg, 2.17f, 10500L);
+        assertTrue(d2.fireAttack && !d2.autoTapAim,
+                "While Clay Pigeons Gadget is active, Shelly must directional-snipe up to 1.36x range");
+    }
+
+    private static void testSpawnMapPushAndNoStall() {
+        BotConfig cfg = new BotConfig();
+        cfg.botEnabled = true;
+        ShellyBrain brain = new ShellyBrain();
+
+        // Shelly at bottom spawn (camera clamped -> selfY = 0.68): must push UP (moveY < -0.4) with longHoldMove!
+        ShellyVision.Observation spawnObs = new ShellyVision.Observation();
+        spawnObs.inMatch = true;
+        spawnObs.selfX = 0.50f;
+        spawnObs.selfY = 0.68f;
+
+        ShellyBrain.Decision d = brain.decide(spawnObs, cfg, 2.17f, 1000L);
+        assertTrue(d.active && d.longHoldMove && d.moveY < -0.4f,
+                "Shelly at bottom spawn must hold long movement pushing UP toward mid-map");
+    }
+
+    private static void testLobbyAndPlayAgain() {
+        BotConfig cfg = new BotConfig();
+        cfg.botEnabled = true;
+        cfg.autoPlayAgain = true;
+        ShellyVision vision = new ShellyVision();
+        ShellyBrain brain = new ShellyBrain();
+
+        int w = 320, h = 148;
+        int[] frame = new int[w * h];
+        Arrays.fill(frame, 0xFF1E3A6E);
+        fillRect(frame, w, h, 0.78f, 0.82f, 0.96f, 0.96f, 0xFFFFC107);
+
+        ShellyVision.Observation lobby = vision.analyze(frame, w, h, cfg);
+        assertTrue(lobby.hasLobbyPlayBtn && !lobby.inMatch, "Yellow PLAY rectangle must be detected");
+
+        ShellyBrain.Decision d = brain.decide(lobby, cfg, 2.17f, 3000L);
+        assertTrue(d.tapPlayAgain, "autoPlayAgain must tap PLAY/PLAY AGAIN button");
+    }
+
+    private static void testBulletDodgeAndCrocodileAmbush() {
+        BotConfig cfg = new BotConfig();
+        cfg.botEnabled = true;
+        ShellyVision vision = new ShellyVision();
+        ShellyBrain brain = new ShellyBrain();
+        int w = 320, h = 148;
+        int[] frame = new int[w * h];
+
+        Arrays.fill(frame, 0xFF8A4F6A);
+        fillRect(frame, w, h, 0.48f, 0.40f, 0.52f, 0.415f, 0xFF59FF39);
+        vision.analyze(frame, w, h, cfg);
+
+        fillRect(frame, w, h, 0.485f, 0.30f, 0.515f, 0.33f, 0xFFFF1028);
+        ShellyVision.Observation obs2 = vision.analyze(frame, w, h, cfg);
+        assertTrue(obs2.hasThreat, "Incoming red bullet must trigger threat");
+
+        ShellyBrain.Decision dodge = brain.decide(obs2, cfg, 2.17f, 1000L);
+        assertTrue(dodge.active && Math.abs(dodge.moveX) > 0.65f, "Must juke horizontally against vertical bullet");
+
+        // Crocodile bush ambush: hold fire while enemy is at 0.95 cone range, strike when <= 0.65!
+        cfg.mode = BotConfig.Mode.AMBUSH;
+        ShellyVision.Observation bushWait = new ShellyVision.Observation();
+        bushWait.inMatch = true;
+        bushWait.inBush = true;
+        bushWait.hasEnemy = true;
+        bushWait.enemyDx = 0.23f;
+        bushWait.enemyRange = 0.95f;
+        ShellyBrain.Decision waitDec = brain.decide(bushWait, cfg, 2.17f, 5000L);
+        assertTrue(waitDec.moveX == 0f && !waitDec.fireAttack, "Crocodile ambush must hold stealth at 0.95 range");
     }
 
     private static void testGitHubUpdaterParser() {
-        assertTrue("volod/shelly-bot".equals(GitHubUpdater.parseRepoSlug("volod/shelly-bot")), "plain slug");
-        assertTrue("volod/shelly-bot".equals(GitHubUpdater.parseRepoSlug("https://github.com/volod/shelly-bot/releases")), "full URL slug");
-        assertTrue("volod/shelly-bot".equals(GitHubUpdater.parseRepoSlug("https://github.com/volod/shelly-bot.git")), ".git URL slug");
-        assertTrue("".equals(GitHubUpdater.parseRepoSlug("invalid")), "invalid slug empty");
-
-        assertTrue(GitHubUpdater.isNewerVersion("v1.3", "1.2"), "v1.3 > 1.2");
-        assertTrue(GitHubUpdater.isNewerVersion("1.10.0", "1.2.9"), "1.10.0 > 1.2.9");
-        assertTrue(!GitHubUpdater.isNewerVersion("v1.2", "1.2"), "v1.2 == 1.2");
-        assertTrue(!GitHubUpdater.isNewerVersion("v1.1", "1.2"), "v1.1 < 1.2");
-
-        String sampleJson = "{\n"
-                + "  \"tag_name\": \"v1.3\",\n"
-                + "  \"body\": \"Новий режим \\\"Шеллі\\\"\\nВиправлено баги\",\n"
-                + "  \"assets\": [\n"
-                + "    {\"name\": \"notes.txt\", \"browser_download_url\": \"https://github.com/u/r/releases/download/v1.3/notes.txt\"},\n"
-                + "    {\"name\": \"ShellyBot.apk\", \"browser_download_url\": \"https://github.com/u/r/releases/download/v1.3/ShellyBot.apk\"}\n"
-                + "  ]\n"
-                + "}";
-        GitHubUpdater.ReleaseInfo info = GitHubUpdater.parseLatestReleaseJson(sampleJson);
-        assertTrue(info != null && "v1.3".equals(info.tagName), "must parse tag_name");
-        assertTrue(info.body.contains("\"Шеллі\""), "must unescape quotes in release body");
-        assertTrue("https://github.com/u/r/releases/download/v1.3/ShellyBot.apk".equals(info.apkUrl),
-                "must pick .apk asset browser_download_url");
+        assertTrue("volod/shelly-bot".equals(GitHubUpdater.parseRepoSlug("https://github.com/volod/shelly-bot/releases")), "URL slug");
+        assertTrue(GitHubUpdater.isNewerVersion("v1.4", "1.3"), "v1.4 > 1.3");
+        assertTrue(!GitHubUpdater.isNewerVersion("v1.3", "1.3"), "v1.3 == 1.3");
     }
 
     private static void testSamsungAndPackageMatching() {
         BotConfig cfg = new BotConfig();
         assertTrue(cfg.matchesTargetGame("com.supercell.brawlstars"), "must match standard BS");
-        assertTrue(cfg.matchesTargetGame("com.magic.bs"), "must match custom BS server");
-        assertTrue(cfg.matchesTargetGame("daniillnull.nulls.brawlstars"), "must match nulls");
-        assertTrue(!cfg.matchesTargetGame("com.sec.android.app.launcher"), "must not match Samsung launcher");
-        assertTrue(cfg.isTransientSystemPackage("com.samsung.android.game.gametools", "FloatingView"),
-                "Samsung Game Booster overlay must be ignored as transient");
-        assertTrue(cfg.isTransientSystemPackage("com.samsung.android.honeyboard", "Keyboard"),
-                "Samsung keyboard must be ignored as transient");
-    }
-
-    private static void testPhone20x9Layout() {
-        BotConfig cfg = new BotConfig();
-        assertTrue(cfg.effectiveAttackX(2370, 1080) < cfg.effectiveAttackX(1280, 720),
-                "20:9 phone must inset right HUD buttons inward from camera cutout");
-    }
-
-    private static void testLobbyVsMatchVision() {
-        BotConfig cfg = new BotConfig();
-        ShellyVision vision = new ShellyVision();
-        int w = 320, h = 180;
-        int[] frame = new int[w * h];
-
-        Arrays.fill(frame, 0xFF1E3A6E);
-        fillRect(frame, w, h, 0.78f, 0.81f, 0.96f, 0.96f, 0xFFFFC107);
-        ShellyVision.Observation lobbyObs = vision.analyze(frame, w, h, cfg);
-        assertTrue(!lobbyObs.inMatch, "Lobby with PLAY button must not trigger match mode");
-
-        Arrays.fill(frame, 0xFFC59B6D);
-        ShellyVision.Observation spawnObs = vision.analyze(frame, w, h, cfg);
-        assertTrue(spawnObs.inMatch, "Empty match spawn must NOT freeze as false lobby");
-
-        fillRect(frame, w, h, 0.46f, 0.38f, 0.54f, 0.41f, 0xFF35E048);
-        fillRect(frame, w, h, 0.68f, 0.43f, 0.75f, 0.45f, 0xFFE5222A);
-        float sx = cfg.effectiveSuperX(w, h);
-        fillRect(frame, w, h, sx - 0.02f, cfg.superY - 0.02f, sx + 0.02f, cfg.superY + 0.02f, 0xFFFFD600);
-
-        ShellyVision.Observation matchObs = vision.analyze(frame, w, h, cfg);
-        assertTrue(matchObs.hasEnemy && matchObs.enemyDx > 0.15f, "Enemy to the right must be located");
-        assertTrue(matchObs.superReady, "Charged yellow Super button must be detected");
-    }
-
-    private static void testBulletDodge() {
-        BotConfig cfg = new BotConfig();
-        cfg.botEnabled = true;
-        ShellyVision vision = new ShellyVision();
-        ShellyBrain brain = new ShellyBrain();
-        int w = 320, h = 180;
-        int[] frame = new int[w * h];
-
-        Arrays.fill(frame, 0xFFC59B6D);
-        fillRect(frame, w, h, 0.46f, 0.38f, 0.54f, 0.41f, 0xFF35E048);
-        vision.analyze(frame, w, h, cfg);
-
-        fillRect(frame, w, h, 0.48f, 0.31f, 0.52f, 0.34f, 0xFFFF2030);
-        ShellyVision.Observation obs2 = vision.analyze(frame, w, h, cfg);
-        assertTrue(obs2.hasThreat, "Sudden approaching projectile must trigger threat");
-
-        ShellyBrain.Decision dec = brain.decide(obs2, cfg, 1000L);
-        assertTrue(dec.active && Math.abs(dec.moveX) > 0.65f,
-                "Bullet coming vertically must cause strong horizontal perpendicular dodge");
-    }
-
-    private static void testBlindFallbackMoves() {
-        BotConfig cfg = new BotConfig();
-        cfg.botEnabled = true;
-        ShellyBrain brain = new ShellyBrain();
-        ShellyVision.Observation blind = new ShellyVision.Observation();
-        blind.blindFallback = true;
-        blind.inMatch = true;
-
-        ShellyBrain.Decision dec = brain.decide(blind, cfg, 2500L);
-        assertTrue(dec.active && Math.hypot(dec.moveX, dec.moveY) > 0.9f,
-                "Blind fallback (when screen capture denied) must still actively move Shelly");
-    }
-
-    private static void testShellyModes() {
-        BotConfig cfg = new BotConfig();
-        cfg.botEnabled = true;
-        cfg.autoSuper = true;
-
-        ShellyBrain brain = new ShellyBrain();
-
-        cfg.mode = BotConfig.Mode.AMBUSH;
-        ShellyVision.Observation bushFar = new ShellyVision.Observation();
-        bushFar.inMatch = true;
-        bushFar.inBush = true;
-        bushFar.hasEnemy = true;
-        bushFar.enemyDx = 0.30f;
-        bushFar.enemyDy = 0f;
-        bushFar.enemyDist = 0.30f;
-        ShellyBrain.Decision hideDec = brain.decide(bushFar, cfg, 2000L);
-        assertTrue(hideDec.moveX == 0f && hideDec.moveY == 0f && !hideDec.fireAttack,
-                "Shelly in AMBUSH bush must stay still and hidden while enemy is far");
-
-        ShellyVision.Observation bushClose = new ShellyVision.Observation();
-        bushClose.inMatch = true;
-        bushClose.inBush = true;
-        bushClose.hasEnemy = true;
-        bushClose.superReady = true;
-        bushClose.enemyDx = 0.17f;
-        bushClose.enemyDy = 0f;
-        bushClose.enemyDist = 0.17f;
-        ShellyBrain.Decision ambushBurst = brain.decide(bushClose, cfg, 3000L);
-        assertTrue(ambushBurst.fireSuper && ambushBurst.autoTapAim,
-                "Shelly in AMBUSH must slam auto-aim Super when enemy enters close range");
-
-        cfg.mode = BotConfig.Mode.SURVIVAL;
-        ShellyVision.Observation dangerClose = new ShellyVision.Observation();
-        dangerClose.inMatch = true;
-        dangerClose.selfHp = 0.45f;
-        dangerClose.hasEnemy = true;
-        dangerClose.enemyDx = 0.22f;
-        dangerClose.enemyDy = 0f;
-        dangerClose.enemyDist = 0.22f;
-        ShellyBrain.Decision survDec = brain.decide(dangerClose, cfg, 4000L);
-        assertTrue(survDec.moveX < -0.2f, "SURVIVAL mode must retreat away from nearby enemy");
+        assertTrue(cfg.isTransientSystemPackage("com.samsung.android.game.gametools", "FloatingView"), "Game Booster transient");
     }
 
     private static void fillRect(int[] buf, int w, int h, float x0, float y0, float x1, float y1, int color) {

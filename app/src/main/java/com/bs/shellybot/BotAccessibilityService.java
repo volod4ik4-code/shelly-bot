@@ -51,10 +51,8 @@ public class BotAccessibilityService extends AccessibilityService {
         boolean matched;
         if ("com.bs.shellybot".equals(pkg) || cfg.isLauncherOrHomePackage(pkg)) {
             matched = false;
-        } else if (cfg.matchesTargetGame(pkg)) {
-            matched = true;
         } else {
-            matched = false;
+            matched = cfg.matchesTargetGame(pkg);
         }
 
         if (matched != gameInForeground) {
@@ -86,11 +84,6 @@ public class BotAccessibilityService extends AccessibilityService {
         gestureInFlight = false;
     }
 
-    /**
-     * Dispatches Samsung/Android-14 compatible multi-touch joystick gesture.
-     * Uses rim-oscillation Path so PathMeasure snaps from center to outer joystick rim in ~70ms
-     * and holds full movement speed for ~310ms without fragile OEM continueStroke bugs.
-     */
     public void applyDecision(ShellyBrain.Decision d, int screenW, int screenH, BotConfig cfg) {
         if (d == null || !d.active || screenW < 100 || screenH < 100) {
             return;
@@ -98,50 +91,60 @@ public class BotAccessibilityService extends AccessibilityService {
 
         long now = SystemClock.uptimeMillis();
         if (gestureInFlight) {
-            if (now - gestureStartMs < 460L) {
+            if (now - gestureStartMs < 880L) {
                 return;
             }
             gestureInFlight = false;
         }
 
-        // In Brawl Stars (always landscape), ensure landscape orientation dimensions
         int w = Math.max(screenW, screenH);
         int h = Math.min(screenW, screenH);
 
+        if (d.tapPlayAgain) {
+            dispatchSingleTap(d.playAgainX * w, d.playAgainY * h, w, h);
+            return;
+        }
+
         boolean wantMove = Math.hypot(d.moveX, d.moveY) > 0.08f;
-        boolean wantFire = d.fireSuper || d.fireAttack;
-        if (!wantMove && !wantFire) {
+        boolean wantRightAction = d.tapHyper || d.tapGadget || d.fireSuper || d.fireAttack;
+        if (!wantMove && !wantRightAction) {
             return;
         }
 
         GestureDescription.Builder builder = new GestureDescription.Builder();
 
+        // Long steady hold (740ms) for map navigation so Shelly runs across the map without stuttering;
+        // agile hold (440ms) during active combat dodging/strafing
+        long moveDur = d.longHoldMove ? 740L : 440L;
+        int rimLoops = d.longHoldMove ? 34 : 20;
+
         if (wantMove) {
-            float cx = clamp(cfg.effectiveMoveX(w, h) * w, 24f, w - 24f);
+            float cx = clamp(cfg.moveX * w, 24f, w - 24f);
             float cy = clamp(cfg.moveY * h, 24f, h - 24f);
             float rad = cfg.moveRadiusH * h;
             float tx = clamp(cx + d.moveX * rad, 18f, w - 18f);
             float ty = clamp(cy + d.moveY * rad, 18f, h - 18f);
 
-            // Perpendicular micro-wiggle at outer rim keeps finger held at full tilt for 80% of stroke duration
-            float px = -d.moveY * 5.0f;
-            float py = d.moveX * 5.0f;
+            float px = -d.moveY * 4.5f;
+            float py = d.moveX * 4.5f;
 
             Path mp = new Path();
             mp.moveTo(cx, cy);
             mp.lineTo(tx, ty);
-            for (int i = 0; i < 18; i++) {
+            for (int i = 0; i < rimLoops; i++) {
                 float sign = (i % 2 == 0) ? 1f : -1f;
                 mp.lineTo(clamp(tx + px * sign, 16f, w - 16f), clamp(ty + py * sign, 16f, h - 16f));
             }
-            builder.addStroke(new GestureDescription.StrokeDescription(mp, 0L, 360L));
+            builder.addStroke(new GestureDescription.StrokeDescription(mp, 0L, moveDur));
         }
 
-        if (wantFire) {
-            float baseAx = d.fireSuper ? cfg.effectiveSuperX(w, h) : cfg.effectiveAttackX(w, h);
-            float baseAy = d.fireSuper ? cfg.superY : cfg.attackY;
-            float ax = clamp(baseAx * w, 24f, w - 24f);
-            float ay = clamp(baseAy * h, 24f, h - 24f);
+        if (d.tapHyper) {
+            addQuickTapStroke(builder, d.hyperX * w, d.hyperY * h, w, h, wantMove ? 30L : 0L);
+        } else if (d.tapGadget) {
+            addQuickTapStroke(builder, d.gadgetX * w, d.gadgetY * h, w, h, wantMove ? 30L : 0L);
+        } else if (d.fireSuper || d.fireAttack) {
+            float ax = clamp((d.fireSuper ? d.superX : cfg.attackX) * w, 24f, w - 24f);
+            float ay = clamp((d.fireSuper ? d.superY : cfg.attackY) * h, 24f, h - 24f);
             float arad = (d.fireSuper ? cfg.superRadiusH : cfg.attackRadiusH) * h;
 
             Path fp = new Path();
@@ -150,21 +153,41 @@ public class BotAccessibilityService extends AccessibilityService {
             long fireDur;
             if (d.autoTapAim) {
                 fp.lineTo(ax + 3f, ay + 3f);
-                fireDur = 55L;
+                fireDur = 52L;
             } else {
                 float fx = clamp(ax + d.aimDx * arad, 18f, w - 18f);
                 float fy = clamp(ay + d.aimDy * arad, 18f, h - 18f);
                 fp.lineTo(fx, fy);
                 fp.lineTo(clamp(fx + d.aimDx * 4f, 16f, w - 16f), clamp(fy + d.aimDy * 4f, 16f, h - 16f));
-                fireDur = 110L;
+                fireDur = 105L;
             }
             builder.addStroke(new GestureDescription.StrokeDescription(fp, fireStart, fireDur));
         }
 
+        sendGesture(builder.build(), now);
+    }
+
+    private void addQuickTapStroke(GestureDescription.Builder builder,
+                                   float rawX, float rawY, int w, int h, long startMs) {
+        float x = clamp(rawX, 18f, w - 18f);
+        float y = clamp(rawY, 18f, h - 18f);
+        Path p = new Path();
+        p.moveTo(x, y);
+        p.lineTo(x + 2.5f, y + 2.5f);
+        builder.addStroke(new GestureDescription.StrokeDescription(p, startMs, 50L));
+    }
+
+    private void dispatchSingleTap(float rawX, float rawY, int w, int h) {
+        GestureDescription.Builder b = new GestureDescription.Builder();
+        addQuickTapStroke(b, rawX, rawY, w, h, 0L);
+        sendGesture(b.build(), SystemClock.uptimeMillis());
+    }
+
+    private void sendGesture(GestureDescription gd, long now) {
         try {
             gestureInFlight = true;
             gestureStartMs = now;
-            boolean accepted = dispatchGesture(builder.build(), new GestureResultCallback() {
+            boolean accepted = dispatchGesture(gd, new GestureResultCallback() {
                 @Override
                 public void onCompleted(GestureDescription gestureDescription) {
                     gestureInFlight = false;
