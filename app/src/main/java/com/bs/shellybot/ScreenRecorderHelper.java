@@ -98,6 +98,12 @@ public final class ScreenRecorderHelper {
     private FloatBuffer quadBuf;
     private final float[] texMatrix = new float[16];
 
+    private ByteBuffer visionReadBuf;
+    private int[] latestVisionArgb;
+    private final Object visionFrameLock = new Object();
+    private volatile long latestVisionSeq = 0L;
+    private long consumedVisionSeq = 0L;
+
     private int recW = 0;
     private int recH = 0;
     private int visionW = 320;
@@ -125,6 +131,24 @@ public final class ScreenRecorderHelper {
 
     public int getHeight() {
         return recH;
+    }
+
+    public boolean copyLatestVisionFrame(int[] dst, int expectedW, int expectedH) {
+        if (!recording || dst == null || expectedW != visionW || expectedH != visionH) {
+            return false;
+        }
+        long seq = latestVisionSeq;
+        if (seq == 0L || seq == consumedVisionSeq) {
+            return false;
+        }
+        synchronized (visionFrameLock) {
+            if (latestVisionArgb == null || latestVisionArgb.length != dst.length) {
+                return false;
+            }
+            System.arraycopy(latestVisionArgb, 0, dst, 0, dst.length);
+            consumedVisionSeq = latestVisionSeq;
+            return true;
+        }
     }
 
     public int getElapsedSeconds() {
@@ -262,13 +286,66 @@ public final class ScreenRecorderHelper {
         if (encoderEglSurface == EGL14.EGL_NO_SURFACE) {
             throw new IllegalStateException("encoder eglCreateWindowSurface failed");
         }
+        boolean visionIsPbuffer = false;
         if (visionSurface != null && visionSurface.isValid()) {
             try {
                 visionEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], visionSurface, surfAttribs, 0);
             } catch (Throwable ignored) {
                 visionEglSurface = EGL14.EGL_NO_SURFACE;
             }
+            if (visionEglSurface == EGL14.EGL_NO_SURFACE) {
+                int[] rgbAttribs = {
+                        EGL14.EGL_RED_SIZE, 8,
+                        EGL14.EGL_GREEN_SIZE, 8,
+                        EGL14.EGL_BLUE_SIZE, 8,
+                        EGL14.EGL_ALPHA_SIZE, 8,
+                        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT | EGL14.EGL_PBUFFER_BIT,
+                        EGL14.EGL_NONE
+                };
+                EGLConfig[] vConfigs = new EGLConfig[1];
+                int[] vNum = new int[1];
+                if (EGL14.eglChooseConfig(eglDisplay, rgbAttribs, 0, vConfigs, 0, 1, vNum, 0) && vNum[0] > 0) {
+                    try {
+                        visionEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, vConfigs[0], visionSurface, surfAttribs, 0);
+                    } catch (Throwable ignored) {
+                        visionEglSurface = EGL14.EGL_NO_SURFACE;
+                    }
+                }
+            }
         }
+        if (visionEglSurface == EGL14.EGL_NO_SURFACE) {
+            // Guaranteed fallback: offscreen Pbuffer + glReadPixels (~0.3ms for 320x148)
+            int[] pbCfgAttribs = {
+                    EGL14.EGL_RED_SIZE, 8,
+                    EGL14.EGL_GREEN_SIZE, 8,
+                    EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_ALPHA_SIZE, 8,
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                    EGL14.EGL_NONE
+            };
+            EGLConfig[] pbConfigs = new EGLConfig[1];
+            int[] pbNum = new int[1];
+            if (EGL14.eglChooseConfig(eglDisplay, pbCfgAttribs, 0, pbConfigs, 0, 1, pbNum, 0) && pbNum[0] > 0) {
+                int[] pbAttribs = {EGL14.EGL_WIDTH, visionW, EGL14.EGL_HEIGHT, visionH, EGL14.EGL_NONE};
+                try {
+                    visionEglSurface = EGL14.eglCreatePbufferSurface(eglDisplay, pbConfigs[0], pbAttribs, 0);
+                    visionIsPbuffer = (visionEglSurface != EGL14.EGL_NO_SURFACE);
+                } catch (Throwable ignored) {
+                    visionEglSurface = EGL14.EGL_NO_SURFACE;
+                }
+            }
+        }
+        if (visionIsPbuffer) {
+            visionReadBuf = ByteBuffer.allocateDirect(visionW * visionH * 4).order(ByteOrder.nativeOrder());
+            latestVisionArgb = new int[visionW * visionH];
+        } else {
+            visionReadBuf = null;
+            latestVisionArgb = null;
+        }
+        latestVisionSeq = 0L;
+        consumedVisionSeq = 0L;
 
         if (!EGL14.eglMakeCurrent(eglDisplay, encoderEglSurface, encoderEglSurface, eglContext)) {
             throw new IllegalStateException("eglMakeCurrent failed");
@@ -330,12 +407,31 @@ public final class ScreenRecorderHelper {
             EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface);
             drainEncoder(false);
 
-            // 2. Also feed the bot's 320px ImageReader (~8 fps) so bot keeps playing live
+            // 2. Also feed the bot's 320px vision (~8 fps) so bot keeps playing live with full screen vision
             if (visionEglSurface != EGL14.EGL_NO_SURFACE && (nowNs - lastVisionDrawNs) >= 120_000_000L) {
                 lastVisionDrawNs = nowNs;
                 if (EGL14.eglMakeCurrent(eglDisplay, visionEglSurface, visionEglSurface, eglContext)) {
                     drawQuad(visionW, visionH);
-                    EGL14.eglSwapBuffers(eglDisplay, visionEglSurface);
+                    if (visionReadBuf != null && latestVisionArgb != null) {
+                        visionReadBuf.clear();
+                        GLES20.glReadPixels(0, 0, visionW, visionH, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, visionReadBuf);
+                        synchronized (visionFrameLock) {
+                            for (int y = 0; y < visionH; y++) {
+                                int srcOff = y * visionW * 4;
+                                int dstRow = (visionH - 1 - y) * visionW;
+                                for (int x = 0; x < visionW; x++) {
+                                    int i = srcOff + (x << 2);
+                                    int r = visionReadBuf.get(i) & 0xFF;
+                                    int g = visionReadBuf.get(i + 1) & 0xFF;
+                                    int b = visionReadBuf.get(i + 2) & 0xFF;
+                                    latestVisionArgb[dstRow + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                                }
+                            }
+                            latestVisionSeq++;
+                        }
+                    } else {
+                        EGL14.eglSwapBuffers(eglDisplay, visionEglSurface);
+                    }
                 }
             }
         } catch (Throwable t) {

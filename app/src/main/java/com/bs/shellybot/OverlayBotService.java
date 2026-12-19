@@ -447,6 +447,10 @@ public class OverlayBotService extends Service {
     }
 
     private boolean readLatestFrame() {
+        if (frameBuffer != null && screenRecorder.isRecording()
+                && screenRecorder.copyLatestVisionFrame(frameBuffer, capW, capH)) {
+            return true;
+        }
         if (imageReader == null || frameBuffer == null) return false;
         Image img = null;
         try {
@@ -909,6 +913,11 @@ public class OverlayBotService extends Service {
 
     private void toggleScreenRecording() {
         if (screenRecorder.isRecording()) {
+            try {
+                if (virtualDisplay != null) virtualDisplay.setSurface(null);
+            } catch (Throwable ignored) {
+            }
+            String saved = screenRecorder.stop(this);
             int[] sz = getTrueDisplaySizeAndDpi();
             if (virtualDisplay != null && imageReader != null && capW >= 100 && capH >= 96) {
                 try {
@@ -917,7 +926,6 @@ public class OverlayBotService extends Service {
                 } catch (Throwable ignored) {
                 }
             }
-            String saved = screenRecorder.stop(this);
             Toast.makeText(this, "Відео збережено: " + saved, Toast.LENGTH_LONG).show();
             refreshUiLabels();
             return;
@@ -940,9 +948,20 @@ public class OverlayBotService extends Service {
         int recW = Math.min(1280, rawW) & ~15;
         int recH = Math.max(288, (int) Math.round((double) recW * rawH / rawW)) & ~15;
 
+        // Detach VirtualDisplay from ImageReader BEFORE EGL attaches to it (BufferQueue allows 1 producer)
+        try {
+            virtualDisplay.setSurface(null);
+        } catch (Throwable ignored) {
+        }
+
         // GPU fan-out on the single existing VirtualDisplay (1280px, 24fps H.264 + live bot vision)
         String err = screenRecorder.start(this, recW, recH, imageReader.getSurface(), capW, capH);
         if (err != null) {
+            try {
+                virtualDisplay.resize(capW, capH, size[2]);
+                virtualDisplay.setSurface(imageReader.getSurface());
+            } catch (Throwable ignored) {
+            }
             Toast.makeText(this, err, Toast.LENGTH_LONG).show();
         } else {
             try {
@@ -950,13 +969,18 @@ public class OverlayBotService extends Service {
                 virtualDisplay.setSurface(screenRecorder.getInputSurface());
             } catch (Throwable t) {
                 screenRecorder.stop(this);
+                try {
+                    virtualDisplay.resize(capW, capH, size[2]);
+                    virtualDisplay.setSurface(imageReader.getSurface());
+                } catch (Throwable ignored) {
+                }
                 Toast.makeText(this, "Помилка resize: " + t.getMessage(), Toast.LENGTH_LONG).show();
                 refreshUiLabels();
                 return;
             }
             menuExpanded = false;
             if (menuPanel != null) menuPanel.setVisibility(View.GONE);
-            Toast.makeText(this, "🔴 Запис " + recW + "x" + recH + " @ 24fps почався", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "🔴 Запис " + recW + "x" + recH + " @ 24fps + зір активний", Toast.LENGTH_SHORT).show();
         }
         refreshUiLabels();
     }
