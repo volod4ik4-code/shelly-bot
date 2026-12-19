@@ -16,6 +16,10 @@ public final class ShellyVision {
         public float playBtnX = 0.87f;
         public float playBtnY = 0.90f;
 
+        public boolean hasExitBtn;
+        public float exitBtnX = 0.87f;
+        public float exitBtnY = 0.90f;
+
         // Tracked live Shelly position on screen (shifts away from 0.5,0.5 near map borders!)
         public float selfX = 0.50f;
         public float selfY = 0.50f;
@@ -387,11 +391,87 @@ public final class ShellyVision {
         }
 
         boolean isBlackLoading = sampleTotal > 0 && (darkCount / (float) sampleTotal) > 0.65f;
-        obs.hasLobbyPlayBtn = playSampleTotal > 4 && (playYellowCount / (float) playSampleTotal) > 0.45f;
+        detectPlayAgainButton(argb, width, height, obs);
+        // Only look for Showdown "Вийти" (Exit) button when Shelly is dead (no self HP bar) and Play Again isn't showing
+        if (!obs.hasLobbyPlayBtn && selfGreenPixels < 5 && !isBlackLoading) {
+            detectShowdownExitButton(argb, width, height, obs);
+        }
         boolean hasVisibleScreen = sampleTotal > 0 && (arenaToneCount / (float) sampleTotal) > 0.20f;
-        obs.inMatch = !isBlackLoading && !obs.hasLobbyPlayBtn && hasVisibleScreen;
+        obs.inMatch = !isBlackLoading && !obs.hasLobbyPlayBtn && !obs.hasExitBtn && hasVisibleScreen;
 
         return obs;
+    }
+
+    private static void detectPlayAgainButton(int[] argb, int w, int h, Observation obs) {
+        int x0 = clampInt((int) (w * 0.68f), 0, w - 1);
+        int x1 = clampInt((int) (w * 0.97f), 0, w - 1);
+        int y0 = clampInt((int) (h * 0.78f), 0, h - 1);
+        int y1 = clampInt((int) (h * 0.97f), 0, h - 1);
+        long sumX = 0;
+        long sumY = 0;
+        int hits = 0;
+        int total = 0;
+        for (int y = y0; y <= y1; y += 2) {
+            for (int x = x0; x <= x1; x += 2) {
+                total++;
+                int c = argb[y * w + x];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (r > 210 && g > 145 && b < 75 && (r - b) > 140) {
+                    sumX += x;
+                    sumY += y;
+                    hits++;
+                }
+            }
+        }
+        if (total > 0 && (hits / (float) total) > 0.14f) {
+            obs.hasLobbyPlayBtn = true;
+            obs.playBtnX = (sumX / (float) hits) / w;
+            obs.playBtnY = (sumY / (float) hits) / h;
+        }
+    }
+
+    private static void detectShowdownExitButton(int[] argb, int w, int h, Observation obs) {
+        // Check bottom-right first (standard Showdown Exit), then bottom-center
+        if (scanBlueExitBox(argb, w, h, 0.72f, 0.80f, 0.97f, 0.97f, obs)) {
+            return;
+        }
+        scanBlueExitBox(argb, w, h, 0.36f, 0.82f, 0.64f, 0.97f, obs);
+    }
+
+    private static boolean scanBlueExitBox(int[] argb, int w, int h,
+                                           float nx0, float ny0, float nx1, float ny1,
+                                           Observation obs) {
+        int x0 = clampInt((int) (w * nx0), 0, w - 1);
+        int x1 = clampInt((int) (w * nx1), 0, w - 1);
+        int y0 = clampInt((int) (h * ny0), 0, h - 1);
+        int y1 = clampInt((int) (h * ny1), 0, h - 1);
+        long sumX = 0;
+        long sumY = 0;
+        int hits = 0;
+        int total = 0;
+        for (int y = y0; y <= y1; y += 2) {
+            for (int x = x0; x <= x1; x += 2) {
+                total++;
+                int c = argb[y * w + x];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (b > 175 && g > 95 && r < 95 && (b - r) > 95) {
+                    sumX += x;
+                    sumY += y;
+                    hits++;
+                }
+            }
+        }
+        if (total > 0 && (hits / (float) total) > 0.14f) {
+            obs.hasExitBtn = true;
+            obs.exitBtnX = (sumX / (float) hits) / w;
+            obs.exitBtnY = (sumY / (float) hits) / h;
+            return true;
+        }
+        return false;
     }
 
     private static void recordEnemyCandidate(Observation obs, float barNx, float barNy, float currentBestRange) {

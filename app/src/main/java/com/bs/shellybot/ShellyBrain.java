@@ -85,18 +85,36 @@ public final class ShellyBrain {
 
         if (!obs.blindFallback && obs.hasLobbyPlayBtn) {
             commandedMoveLastTick = false;
-            if (cfg.autoPlayAgain && (nowMs - lastPlayAgainTapMs) > 2200L) {
+            if (cfg.autoPlayAgain && (nowMs - lastPlayAgainTapMs) > 1800L) {
                 lastPlayAgainTapMs = nowMs;
                 Decision pd = new Decision();
                 pd.active = true;
                 pd.tapPlayAgain = true;
                 pd.playAgainX = obs.playBtnX;
                 pd.playAgainY = obs.playBtnY;
-                pd.status = "Авто-старт бою...";
+                pd.status = "Грати знову...";
                 return pd;
             }
             if (cfg.autoDetectMatch || cfg.autoPlayAgain) {
                 return Decision.idle("Очікування матчу");
+            }
+        }
+
+        // Dead in Showdown: tap bottom blue "Вийти" button first, then next screen taps yellow "Грати знову"
+        if (!obs.blindFallback && obs.hasExitBtn) {
+            commandedMoveLastTick = false;
+            if (cfg.autoPlayAgain && (nowMs - lastPlayAgainTapMs) > 1500L) {
+                lastPlayAgainTapMs = nowMs;
+                Decision ed = new Decision();
+                ed.active = true;
+                ed.tapPlayAgain = true;
+                ed.playAgainX = obs.exitBtnX;
+                ed.playAgainY = obs.exitBtnY;
+                ed.status = "Вихід із ШД...";
+                return ed;
+            }
+            if (cfg.autoDetectMatch || cfg.autoPlayAgain) {
+                return Decision.idle("Вихід із ШД...");
             }
         }
 

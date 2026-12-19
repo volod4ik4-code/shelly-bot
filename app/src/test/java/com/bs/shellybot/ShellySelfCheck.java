@@ -192,7 +192,25 @@ public final class ShellySelfCheck {
         assertTrue(lobby.hasLobbyPlayBtn && !lobby.inMatch, "Yellow PLAY rectangle must be detected");
 
         ShellyBrain.Decision d = brain.decide(lobby, cfg, 2.17f, 3000L);
-        assertTrue(d.tapPlayAgain, "autoPlayAgain must tap PLAY/PLAY AGAIN button");
+        assertTrue(d.tapPlayAgain && d.playAgainX > 0.78f && d.playAgainY > 0.80f,
+                "autoPlayAgain must tap exact centroid of yellow PLAY/PLAY AGAIN button");
+
+        // Showdown death screen: NO green self HP bar + blue bottom "Вийти" (Exit) button -> must tap Exit first!
+        int[] sdDead = new int[w * h];
+        Arrays.fill(sdDead, 0xFF232536);
+        fillRect(sdDead, w, h, 0.77f, 0.84f, 0.94f, 0.95f, 0xFF1E9BF0);
+        ShellyVision.Observation deadObs = vision.analyze(sdDead, w, h, cfg);
+        assertTrue(deadObs.hasExitBtn && !deadObs.hasLobbyPlayBtn && !deadObs.inMatch,
+                "Showdown death screen blue bottom Exit button must be detected when dead");
+
+        ShellyBrain.Decision exitDec = brain.decide(deadObs, cfg, 2.17f, 5000L);
+        assertTrue(exitDec.tapPlayAgain && exitDec.playAgainX > 0.76f && exitDec.playAgainY > 0.82f,
+                "autoPlayAgain must tap Showdown Exit button first");
+
+        // Alive in match with blue water at bottom-right (self HP bar IS visible) -> must NOT falsely press Exit!
+        fillRect(sdDead, w, h, 0.48f, 0.40f, 0.52f, 0.42f, 0xFF59FF39);
+        ShellyVision.Observation aliveObs = vision.analyze(sdDead, w, h, cfg);
+        assertTrue(!aliveObs.hasExitBtn, "Must NOT detect Exit button while Shelly is alive with green HP bar");
     }
 
     private static void testBulletDodgeAndCrocodileAmbush() {
