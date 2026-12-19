@@ -3,33 +3,76 @@ package com.bs.shellybot;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
-import android.graphics.ImageFormat;
-import android.media.Image;
+import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
-import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.net.Uri;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLExt;
+import android.opengl.EGLSurface;
+import android.opengl.GLES11Ext;
+import android.opengl.GLES20;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
+import android.view.Surface;
 
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
 /**
- * Encodes frames directly from OverlayBotService's single existing VirtualDisplay/ImageReader
- * into a landscape H.264 MP4 in Movies/ShellyBot.
- * Never calls MediaProjection.createVirtualDisplay() a second time (avoids Android 14/Samsung re-prompts).
+ * Hardware-accelerated GPU screen recorder (EGL14 + GLES2 + SurfaceTexture + MediaCodec Surface).
+ * Fans out ONE existing VirtualDisplay to BOTH:
+ *   1) crisp 1280px 24fps H.264 MP4 encoder (Movies/ShellyBot), and
+ *   2) the existing ImageReader for live bot vision.
+ * Never calls MediaProjection.createVirtualDisplay() a second time (no Android 14 re-prompt).
  */
 public final class ScreenRecorderHelper {
 
     private static final String MIME_AVC = "video/avc";
+    private static final int EGL_RECORDABLE_ANDROID = 0x3142;
+
+    private static final String VERT_SRC =
+            "attribute vec4 aPos;\n" +
+            "attribute vec4 aTex;\n" +
+            "uniform mat4 uTexMatrix;\n" +
+            "varying vec2 vTex;\n" +
+            "void main() {\n" +
+            "  gl_Position = aPos;\n" +
+            "  vTex = (uTexMatrix * aTex).xy;\n" +
+            "}\n";
+
+    private static final String FRAG_SRC =
+            "#extension GL_OES_EGL_image_external : require\n" +
+            "precision mediump float;\n" +
+            "varying vec2 vTex;\n" +
+            "uniform samplerExternalOES uTex;\n" +
+            "void main() {\n" +
+            "  gl_FragColor = texture2D(uTex, vTex);\n" +
+            "}\n";
+
+    private static final float[] QUAD_COORDS = {
+            -1f, -1f,  0f, 0f,
+             1f, -1f,  1f, 0f,
+            -1f,  1f,  0f, 1f,
+             1f,  1f,  1f, 1f
+    };
+
+    private HandlerThread glThread;
+    private Handler glHandler;
 
     private MediaCodec codec;
     private MediaMuxer muxer;
@@ -38,23 +81,42 @@ public final class ScreenRecorderHelper {
     private File legacyFile;
     private int trackIndex = -1;
     private boolean muxerStarted = false;
-    private boolean recording = false;
+    private volatile boolean recording = false;
+
+    private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
+    private EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
+    private EGLSurface encoderEglSurface = EGL14.EGL_NO_SURFACE;
+    private EGLSurface visionEglSurface = EGL14.EGL_NO_SURFACE;
+    private Surface encoderInputSurface;
+    private SurfaceTexture inputSt;
+    private Surface inputSurface;
+    private int oesTexId = 0;
+    private int program = 0;
+    private int aPosLoc = -1;
+    private int aTexLoc = -1;
+    private int uTexMatrixLoc = -1;
+    private FloatBuffer quadBuf;
+    private final float[] texMatrix = new float[16];
+
     private int recW = 0;
     private int recH = 0;
-    private int inputStride = 0;
-    private int inputSliceH = 0;
-    private int chosenColorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
+    private int visionW = 320;
+    private int visionH = 148;
     private long startNs = 0L;
-    private long lastPtsUs = -1L;
-    private int framesQueued = 0;
+    private long lastPtsNs = -1L;
+    private long lastVisionDrawNs = 0L;
     private int encodedSamples = 0;
-    private String lastError = "";
+    private volatile String lastError = "";
     private String lastSavedLabel = "";
 
     private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
 
     public boolean isRecording() {
         return recording;
+    }
+
+    public Surface getInputSurface() {
+        return inputSurface;
     }
 
     public int getWidth() {
@@ -70,157 +132,317 @@ public final class ScreenRecorderHelper {
         return Math.max(0, (int) ((System.nanoTime() - startNs) / 1_000_000_000L));
     }
 
-    public String getLastSavedLabel() {
-        return lastSavedLabel;
-    }
-
-    public String start(Context ctx, int width, int height) {
+    public String start(final Context ctx, int width, int height,
+                        final Surface visionSurface, int vW, int vH) {
         if (recording) return null;
-        // Align to 16px so hardware H.264 encoders (Exynos/Snapdragon) have clean stride/slice-height
-        int w = Math.max(320, width) & ~15;
-        int h = Math.max(144, height) & ~15;
+        final int w = Math.max(640, Math.min(1280, width)) & ~15;
+        final int h = Math.max(288, Math.min(720, height)) & ~15;
+        visionW = Math.max(160, vW);
+        visionH = Math.max(96, vH);
 
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-        String fileName = "shelly_bot_" + stamp + ".mp4";
+        final String fileName = "shelly_bot_" + stamp + ".mp4";
 
-        try {
-            chosenColorFormat = pickColorFormat();
-            MediaFormat fmt = MediaFormat.createVideoFormat(MIME_AVC, w, h);
-            fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, chosenColorFormat);
-            fmt.setInteger(MediaFormat.KEY_BIT_RATE, 1_500_000);
-            fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 10);
-            fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        glThread = new HandlerThread("ShellyGlRecorder");
+        glThread.start();
+        glHandler = new Handler(glThread.getLooper());
 
-            codec = MediaCodec.createEncoderByType(MIME_AVC);
-            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            codec.start();
+        final String[] initError = new String[1];
+        final Object lock = new Object();
+        final boolean[] done = new boolean[1];
 
-            inputStride = w;
-            inputSliceH = h;
+        glHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    initOnGlThread(ctx, w, h, visionSurface, fileName);
+                } catch (Throwable t) {
+                    initError[0] = "Помилка зйомки: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+                    releaseOnGlThread();
+                    deleteOutputFile(ctx);
+                } finally {
+                    synchronized (lock) {
+                        done[0] = true;
+                        lock.notifyAll();
+                    }
+                }
+            }
+        });
+
+        synchronized (lock) {
+            while (!done[0]) {
+                try {
+                    lock.wait(3000L);
+                    break;
+                } catch (InterruptedException ignored) {
+                }
+            }
+        }
+
+        if (initError[0] != null) {
+            quitGlThread();
+            return initError[0];
+        }
+        if (!recording) {
+            quitGlThread();
+            return "Помилка зйомки: тайм-аут запуску кодека";
+        }
+        return null;
+    }
+
+    private void initOnGlThread(Context ctx, int w, int h, Surface visionSurface, String fileName) throws Exception {
+        MediaFormat fmt = MediaFormat.createVideoFormat(MIME_AVC, w, h);
+        fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        fmt.setInteger(MediaFormat.KEY_BIT_RATE, 3_500_000);
+        fmt.setInteger(MediaFormat.KEY_FRAME_RATE, 24);
+        fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+
+        codec = MediaCodec.createEncoderByType(MIME_AVC);
+        codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        encoderInputSurface = codec.createInputSurface();
+        codec.start();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver cr = ctx.getContentResolver();
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Video.Media.DISPLAY_NAME, fileName);
+            cv.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+            cv.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/ShellyBot");
+            cv.put(MediaStore.Video.Media.IS_PENDING, 1);
+            mediaUri = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv);
+            if (mediaUri == null) {
+                throw new IllegalStateException("Не вдалося створити файл у Галереї");
+            }
+            pfd = cr.openFileDescriptor(mediaUri, "rw");
+            if (pfd == null) {
+                throw new IllegalStateException("Не вдалося відкрити файл для запису");
+            }
+            muxer = new MediaMuxer(pfd.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            lastSavedLabel = "Movies/ShellyBot/" + fileName;
+        } else {
+            File dir = new File(ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ShellyBot");
+            if (!dir.exists()) dir.mkdirs();
+            legacyFile = new File(dir, fileName);
+            muxer = new MediaMuxer(legacyFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            lastSavedLabel = legacyFile.getAbsolutePath();
+        }
+
+        // EGL14 setup
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        if (eglDisplay == EGL14.EGL_NO_DISPLAY) {
+            throw new IllegalStateException("EGL_NO_DISPLAY");
+        }
+        int[] vers = new int[2];
+        if (!EGL14.eglInitialize(eglDisplay, vers, 0, vers, 1)) {
+            throw new IllegalStateException("eglInitialize failed");
+        }
+
+        int[] attribList = {
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL_RECORDABLE_ANDROID, 1,
+                EGL14.EGL_NONE
+        };
+        EGLConfig[] configs = new EGLConfig[1];
+        int[] numConfigs = new int[1];
+        if (!EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0) || numConfigs[0] == 0) {
+            throw new IllegalStateException("eglChooseConfig failed");
+        }
+        int[] ctxAttribs = {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE};
+        eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, ctxAttribs, 0);
+        if (eglContext == EGL14.EGL_NO_CONTEXT) {
+            throw new IllegalStateException("eglCreateContext failed");
+        }
+
+        int[] surfAttribs = {EGL14.EGL_NONE};
+        encoderEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], encoderInputSurface, surfAttribs, 0);
+        if (encoderEglSurface == EGL14.EGL_NO_SURFACE) {
+            throw new IllegalStateException("encoder eglCreateWindowSurface failed");
+        }
+        if (visionSurface != null && visionSurface.isValid()) {
             try {
-                MediaFormat inFmt = codec.getInputFormat();
-                if (inFmt.containsKey(MediaFormat.KEY_STRIDE)) {
-                    inputStride = Math.max(w, inFmt.getInteger(MediaFormat.KEY_STRIDE));
-                }
-                if (inFmt.containsKey(MediaFormat.KEY_SLICE_HEIGHT)) {
-                    inputSliceH = Math.max(h, inFmt.getInteger(MediaFormat.KEY_SLICE_HEIGHT));
-                }
+                visionEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], visionSurface, surfAttribs, 0);
             } catch (Throwable ignored) {
+                visionEglSurface = EGL14.EGL_NO_SURFACE;
             }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ContentResolver cr = ctx.getContentResolver();
-                ContentValues cv = new ContentValues();
-                cv.put(MediaStore.Video.Media.DISPLAY_NAME, fileName);
-                cv.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-                cv.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/ShellyBot");
-                cv.put(MediaStore.Video.Media.IS_PENDING, 1);
-                mediaUri = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv);
-                if (mediaUri == null) {
-                    throw new IllegalStateException("Не вдалося створити файл у Галереї");
-                }
-                pfd = cr.openFileDescriptor(mediaUri, "rw");
-                if (pfd == null) {
-                    throw new IllegalStateException("Не вдалося відкрити файл для запису");
-                }
-                muxer = new MediaMuxer(pfd.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-                lastSavedLabel = "Movies/ShellyBot/" + fileName;
-            } else {
-                File dir = new File(ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "ShellyBot");
-                if (!dir.exists()) dir.mkdirs();
-                legacyFile = new File(dir, fileName);
-                muxer = new MediaMuxer(legacyFile.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-                lastSavedLabel = legacyFile.getAbsolutePath();
-            }
-
-            recW = w;
-            recH = h;
-            trackIndex = -1;
-            muxerStarted = false;
-            framesQueued = 0;
-            encodedSamples = 0;
-            lastError = "";
-            startNs = System.nanoTime();
-            lastPtsUs = -1L;
-            recording = true;
-            return null;
-        } catch (Throwable t) {
-            cleanupFailed(ctx);
-            return "Помилка зйомки: " + t.getClass().getSimpleName() + ": " + t.getMessage();
         }
+
+        if (!EGL14.eglMakeCurrent(eglDisplay, encoderEglSurface, encoderEglSurface, eglContext)) {
+            throw new IllegalStateException("eglMakeCurrent failed");
+        }
+
+        initGlProgram();
+
+        int[] texIds = new int[1];
+        GLES20.glGenTextures(1, texIds, 0);
+        oesTexId = texIds[0];
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+
+        inputSt = new SurfaceTexture(oesTexId);
+        inputSt.setDefaultBufferSize(w, h);
+        inputSurface = new Surface(inputSt);
+
+        recW = w;
+        recH = h;
+        trackIndex = -1;
+        muxerStarted = false;
+        encodedSamples = 0;
+        lastError = "";
+        startNs = System.nanoTime();
+        lastPtsNs = -1L;
+        lastVisionDrawNs = 0L;
+        recording = true;
+
+        inputSt.setOnFrameAvailableListener(new SurfaceTexture.OnFrameAvailableListener() {
+            @Override
+            public void onFrameAvailable(SurfaceTexture st) {
+                drawFrameOnGlThread();
+            }
+        }, glHandler);
     }
 
-    /**
-     * Feeds one ARGB_8888 pixel frame (from the existing ImageReader) into the H.264 encoder.
-     */
-    public void encodeFrame(int[] argb, int srcW, int srcH) {
-        if (!recording || codec == null || argb == null || srcW < 2 || srcH < 2) return;
+    private void drawFrameOnGlThread() {
+        if (!recording || inputSt == null || eglDisplay == EGL14.EGL_NO_DISPLAY) return;
         try {
-            int inIdx = codec.dequeueInputBuffer(10_000L);
-            if (inIdx >= 0) {
-                long ptsUs = Math.max(0L, (System.nanoTime() - startNs) / 1000L);
-                if (ptsUs <= lastPtsUs) {
-                    ptsUs = lastPtsUs + 33_333L;
-                }
-                lastPtsUs = ptsUs;
-
-                int bytes = 0;
-                if (chosenColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible) {
-                    Image img = codec.getInputImage(inIdx);
-                    if (img != null && img.getFormat() == ImageFormat.YUV_420_888) {
-                        fillYuv420Image(img, argb, srcW, srcH, recW, recH);
-                        bytes = recW * recH * 3 / 2;
-                    }
-                } else {
-                    ByteBuffer buf = codec.getInputBuffer(inIdx);
-                    if (buf != null) {
-                        if (chosenColorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) {
-                            bytes = fillI420Buffer(buf, argb, srcW, srcH, recW, recH, inputStride, inputSliceH);
-                        } else {
-                            bytes = fillNv12Buffer(buf, argb, srcW, srcH, recW, recH, inputStride, inputSliceH);
-                        }
-                    }
-                }
-                if (bytes > 0) {
-                    codec.queueInputBuffer(inIdx, 0, bytes, ptsUs, 0);
-                    framesQueued++;
-                } else {
-                    codec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0);
-                }
+            if (!EGL14.eglMakeCurrent(eglDisplay, encoderEglSurface, encoderEglSurface, eglContext)) {
+                return;
             }
+            inputSt.updateTexImage();
+            inputSt.getTransformMatrix(texMatrix);
+
+            long nowNs = System.nanoTime();
+            long ptsNs = Math.max(0L, nowNs - startNs);
+            if (ptsNs <= lastPtsNs) {
+                ptsNs = lastPtsNs + 16_666_666L;
+            }
+            lastPtsNs = ptsNs;
+
+            // 1. Hardware-encode full crisp frame (up to 1280px, real-time ~24-30fps)
+            drawQuad(recW, recH);
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, ptsNs);
+            EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface);
             drainEncoder(false);
+
+            // 2. Also feed the bot's 320px ImageReader (~8 fps) so bot keeps playing live
+            if (visionEglSurface != EGL14.EGL_NO_SURFACE && (nowNs - lastVisionDrawNs) >= 120_000_000L) {
+                lastVisionDrawNs = nowNs;
+                if (EGL14.eglMakeCurrent(eglDisplay, visionEglSurface, visionEglSurface, eglContext)) {
+                    drawQuad(visionW, visionH);
+                    EGL14.eglSwapBuffers(eglDisplay, visionEglSurface);
+                }
+            }
         } catch (Throwable t) {
             lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
         }
     }
 
-    public String stop(Context ctx) {
-        if (!recording) return null;
-        recording = false;
-        String saved = lastSavedLabel;
-        try {
-            if (codec != null) {
-                int inIdx = codec.dequeueInputBuffer(15_000L);
-                if (inIdx >= 0) {
-                    long ptsUs = lastPtsUs < 0 ? 0L : lastPtsUs + 33_333L;
-                    codec.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                }
-                drainEncoder(true);
-            }
-        } catch (Throwable t) {
-            lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
-        }
-        int finalSamples = encodedSamples;
-        int finalQueued = framesQueued;
-        boolean hadMuxer = muxerStarted;
-        releaseAll();
+    private void initGlProgram() {
+        int vs = compileShader(GLES20.GL_VERTEX_SHADER, VERT_SRC);
+        int fs = compileShader(GLES20.GL_FRAGMENT_SHADER, FRAG_SRC);
+        program = GLES20.glCreateProgram();
+        GLES20.glAttachShader(program, vs);
+        GLES20.glAttachShader(program, fs);
+        GLES20.glLinkProgram(program);
+        GLES20.glDeleteShader(vs);
+        GLES20.glDeleteShader(fs);
 
-        if (!hadMuxer || finalSamples <= 0) {
+        aPosLoc = GLES20.glGetAttribLocation(program, "aPos");
+        aTexLoc = GLES20.glGetAttribLocation(program, "aTex");
+        uTexMatrixLoc = GLES20.glGetUniformLocation(program, "uTexMatrix");
+
+        ByteBuffer bb = ByteBuffer.allocateDirect(QUAD_COORDS.length * 4);
+        bb.order(ByteOrder.nativeOrder());
+        quadBuf = bb.asFloatBuffer();
+        quadBuf.put(QUAD_COORDS);
+        quadBuf.position(0);
+    }
+
+    private static int compileShader(int type, String src) {
+        int sh = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(sh, src);
+        GLES20.glCompileShader(sh);
+        return sh;
+    }
+
+    private void drawQuad(int vpW, int vpH) {
+        GLES20.glViewport(0, 0, vpW, vpH);
+        GLES20.glUseProgram(program);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
+
+        quadBuf.position(0);
+        GLES20.glEnableVertexAttribArray(aPosLoc);
+        GLES20.glVertexAttribPointer(aPosLoc, 2, GLES20.GL_FLOAT, false, 16, quadBuf);
+
+        quadBuf.position(2);
+        GLES20.glEnableVertexAttribArray(aTexLoc);
+        GLES20.glVertexAttribPointer(aTexLoc, 2, GLES20.GL_FLOAT, false, 16, quadBuf);
+
+        GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0);
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+    }
+
+    public String stop(final Context ctx) {
+        if (!recording && glHandler == null) return null;
+        recording = false;
+        final String saved = lastSavedLabel;
+        final int[] stats = new int[2]; // [samples, hadMuxer]
+
+        Handler h = glHandler;
+        if (h != null) {
+            final Object lock = new Object();
+            final boolean[] done = new boolean[1];
+            h.post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (inputSt != null) {
+                            inputSt.setOnFrameAvailableListener(null);
+                        }
+                        if (codec != null) {
+                            codec.signalEndOfInputStream();
+                            drainEncoder(true);
+                        }
+                    } catch (Throwable t) {
+                        lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
+                    }
+                    stats[0] = encodedSamples;
+                    stats[1] = muxerStarted ? 1 : 0;
+                    releaseOnGlThread();
+                    synchronized (lock) {
+                        done[0] = true;
+                        lock.notifyAll();
+                    }
+                }
+            });
+            synchronized (lock) {
+                while (!done[0]) {
+                    try {
+                        lock.wait(2500L);
+                        break;
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+            }
+        } else {
+            stats[0] = encodedSamples;
+            stats[1] = muxerStarted ? 1 : 0;
+            releaseOnGlThread();
+        }
+        quitGlThread();
+
+        if (stats[1] == 0 || stats[0] <= 0) {
             deleteOutputFile(ctx);
             startNs = 0L;
-            lastPtsUs = -1L;
-            return "ПОМИЛКА: 0 кадрів (всього подано " + finalQueued
-                    + (lastError.isEmpty() ? "" : ", " + lastError) + ")";
+            lastPtsNs = -1L;
+            return "ПОМИЛКА: 0 кадрів" + (lastError.isEmpty() ? "" : " (" + lastError + ")");
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mediaUri != null) {
@@ -233,53 +455,20 @@ public final class ScreenRecorderHelper {
             mediaUri = null;
         }
         startNs = 0L;
-        lastPtsUs = -1L;
-        return saved + " (" + finalSamples + " кадрів)";
-    }
-
-    private static int pickColorFormat() {
-        try {
-            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
-            for (MediaCodecInfo info : list.getCodecInfos()) {
-                if (!info.isEncoder()) continue;
-                boolean supportsAvc = false;
-                for (String t : info.getSupportedTypes()) {
-                    if (MIME_AVC.equalsIgnoreCase(t)) {
-                        supportsAvc = true;
-                        break;
-                    }
-                }
-                if (!supportsAvc) continue;
-                MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(MIME_AVC);
-                boolean hasPlanar = false;
-                for (int cf : caps.colorFormats) {
-                    if (cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar) {
-                        return cf;
-                    }
-                    if (cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar) {
-                        hasPlanar = true;
-                    }
-                }
-                if (hasPlanar) {
-                    return MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible;
+        lastPtsNs = -1L;
+        return saved + " (" + recW + "x" + recH + ", " + stats[0] + " кадрів)";
     }
 
     private void drainEncoder(boolean waitForEos) {
         if (codec == null || muxer == null) return;
         long timeoutUs = waitForEos ? 10_000L : 0L;
-        for (int tries = 0; tries < (waitForEos ? 80 : 16); tries++) {
+        for (int tries = 0; tries < (waitForEos ? 100 : 16); tries++) {
             int outIdx = codec.dequeueOutputBuffer(bufferInfo, timeoutUs);
             if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 if (!waitForEos) break;
             } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 if (!muxerStarted) {
-                    MediaFormat outFmt = codec.getOutputFormat();
-                    trackIndex = muxer.addTrack(outFmt);
+                    trackIndex = muxer.addTrack(codec.getOutputFormat());
                     muxer.start();
                     muxerStarted = true;
                 }
@@ -300,134 +489,69 @@ public final class ScreenRecorderHelper {
         }
     }
 
-    private static void fillYuv420Image(Image img, int[] argb, int srcW, int srcH, int dstW, int dstH) {
-        Image.Plane[] planes = img.getPlanes();
-        ByteBuffer yBuf = planes[0].getBuffer();
-        ByteBuffer uBuf = planes[1].getBuffer();
-        ByteBuffer vBuf = planes[2].getBuffer();
+    private void releaseOnGlThread() {
+        if (inputSt != null) {
+            try { inputSt.setOnFrameAvailableListener(null); } catch (Throwable ignored) {}
+            try { inputSt.release(); } catch (Throwable ignored) {}
+            inputSt = null;
+        }
+        if (inputSurface != null) {
+            try { inputSurface.release(); } catch (Throwable ignored) {}
+            inputSurface = null;
+        }
+        if (muxer != null) {
+            if (muxerStarted) {
+                try { muxer.stop(); } catch (Throwable ignored) {}
+            }
+            try { muxer.release(); } catch (Throwable ignored) {}
+            muxer = null;
+            muxerStarted = false;
+        }
+        if (codec != null) {
+            try { codec.stop(); } catch (Throwable ignored) {}
+            try { codec.release(); } catch (Throwable ignored) {}
+            codec = null;
+        }
+        if (encoderInputSurface != null) {
+            try { encoderInputSurface.release(); } catch (Throwable ignored) {}
+            encoderInputSurface = null;
+        }
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+            if (visionEglSurface != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, visionEglSurface);
+                visionEglSurface = EGL14.EGL_NO_SURFACE;
+            }
+            if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, encoderEglSurface);
+                encoderEglSurface = EGL14.EGL_NO_SURFACE;
+            }
+            if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglDestroyContext(eglDisplay, eglContext);
+                eglContext = EGL14.EGL_NO_CONTEXT;
+            }
+            EGL14.eglTerminate(eglDisplay);
+            eglDisplay = EGL14.EGL_NO_DISPLAY;
+        }
+        if (pfd != null) {
+            try { pfd.close(); } catch (Throwable ignored) {}
+            pfd = null;
+        }
+        program = 0;
+        oesTexId = 0;
+    }
 
-        int yRow = planes[0].getRowStride();
-        int yPix = planes[0].getPixelStride();
-        int uRow = planes[1].getRowStride();
-        int uPix = planes[1].getPixelStride();
-        int vRow = planes[2].getRowStride();
-        int vPix = planes[2].getPixelStride();
-
-        for (int j = 0; j < dstH; j++) {
-            int sy = (j * srcH) / dstH;
-            int srcOff = sy * srcW;
-            int yBase = j * yRow;
-            int uvRowIdx = j >> 1;
-            int uBase = uvRowIdx * uRow;
-            int vBase = uvRowIdx * vRow;
-
-            for (int i = 0; i < dstW; i++) {
-                int sx = (i * srcW) / dstW;
-                int px = argb[srcOff + sx];
-                int r = (px >> 16) & 0xFF;
-                int g = (px >> 8) & 0xFF;
-                int b = px & 0xFF;
-
-                int y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                yBuf.put(yBase + i * yPix, (byte) clampByte(y));
-
-                if ((j & 1) == 0 && (i & 1) == 0) {
-                    int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                    int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                    int ci = i >> 1;
-                    uBuf.put(uBase + ci * uPix, (byte) clampByte(u));
-                    vBuf.put(vBase + ci * vPix, (byte) clampByte(v));
-                }
+    private void quitGlThread() {
+        HandlerThread t = glThread;
+        glThread = null;
+        glHandler = null;
+        if (t != null) {
+            try {
+                t.quitSafely();
+                t.join(1000L);
+            } catch (Throwable ignored) {
             }
         }
-    }
-
-    private static int fillNv12Buffer(ByteBuffer buf, int[] argb, int srcW, int srcH,
-                                      int dstW, int dstH, int stride, int sliceH) {
-        buf.clear();
-        int cap = buf.capacity();
-        int ySize = stride * sliceH;
-        int totalNeeded = Math.min(cap, ySize + stride * (dstH >> 1));
-        for (int j = 0; j < dstH; j++) {
-            int sy = (j * srcH) / dstH;
-            int srcOff = sy * srcW;
-            int yRow = j * stride;
-            int uvRow = ySize + (j >> 1) * stride;
-            for (int i = 0; i < dstW; i++) {
-                int sx = (i * srcW) / dstW;
-                int px = argb[srcOff + sx];
-                int r = (px >> 16) & 0xFF;
-                int g = (px >> 8) & 0xFF;
-                int b = px & 0xFF;
-                int y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                int yPos = yRow + i;
-                if (yPos < cap) buf.put(yPos, (byte) clampByte(y));
-                if ((j & 1) == 0 && (i & 1) == 0) {
-                    int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                    int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                    int uvPos = uvRow + i;
-                    if (uvPos + 1 < cap) {
-                        buf.put(uvPos, (byte) clampByte(u));
-                        buf.put(uvPos + 1, (byte) clampByte(v));
-                    }
-                }
-            }
-        }
-        buf.position(0);
-        buf.limit(totalNeeded);
-        return totalNeeded;
-    }
-
-    private static int fillI420Buffer(ByteBuffer buf, int[] argb, int srcW, int srcH,
-                                      int dstW, int dstH, int stride, int sliceH) {
-        buf.clear();
-        int cap = buf.capacity();
-        int ySize = stride * sliceH;
-        int cStride = stride >> 1;
-        int cSliceH = sliceH >> 1;
-        int uStart = ySize;
-        int vStart = ySize + cStride * cSliceH;
-        int totalNeeded = Math.min(cap, vStart + cStride * (dstH >> 1));
-        for (int j = 0; j < dstH; j++) {
-            int sy = (j * srcH) / dstH;
-            int srcOff = sy * srcW;
-            int yRow = j * stride;
-            int cRow = (j >> 1) * cStride;
-            for (int i = 0; i < dstW; i++) {
-                int sx = (i * srcW) / dstW;
-                int px = argb[srcOff + sx];
-                int r = (px >> 16) & 0xFF;
-                int g = (px >> 8) & 0xFF;
-                int b = px & 0xFF;
-                int y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-                int yPos = yRow + i;
-                if (yPos < cap) buf.put(yPos, (byte) clampByte(y));
-                if ((j & 1) == 0 && (i & 1) == 0) {
-                    int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-                    int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                    int ci = i >> 1;
-                    int uPos = uStart + cRow + ci;
-                    int vPos = vStart + cRow + ci;
-                    if (uPos < cap) buf.put(uPos, (byte) clampByte(u));
-                    if (vPos < cap) buf.put(vPos, (byte) clampByte(v));
-                }
-            }
-        }
-        buf.position(0);
-        buf.limit(totalNeeded);
-        return totalNeeded;
-    }
-
-    private static int clampByte(int v) {
-        return v < 0 ? 0 : (v > 255 ? 255 : v);
-    }
-
-    private void cleanupFailed(Context ctx) {
-        recording = false;
-        releaseAll();
-        deleteOutputFile(ctx);
-        startNs = 0L;
-        lastPtsUs = -1L;
     }
 
     private void deleteOutputFile(Context ctx) {
@@ -444,26 +568,6 @@ public final class ScreenRecorderHelper {
             } catch (Throwable ignored) {
             }
             legacyFile = null;
-        }
-    }
-
-    private void releaseAll() {
-        if (muxer != null) {
-            if (muxerStarted) {
-                try { muxer.stop(); } catch (Throwable ignored) {}
-            }
-            try { muxer.release(); } catch (Throwable ignored) {}
-            muxer = null;
-            muxerStarted = false;
-        }
-        if (codec != null) {
-            try { codec.stop(); } catch (Throwable ignored) {}
-            try { codec.release(); } catch (Throwable ignored) {}
-            codec = null;
-        }
-        if (pfd != null) {
-            try { pfd.close(); } catch (Throwable ignored) {}
-            pfd = null;
         }
     }
 }

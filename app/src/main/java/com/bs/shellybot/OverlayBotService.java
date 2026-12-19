@@ -82,7 +82,6 @@ public class OverlayBotService extends Service {
     private int capW = 0;
     private int capH = 0;
     private int[] frameBuffer;
-    private int[] visionBuffer;
     private ShellyVision.Observation lastVisionObs = null;
     private long lastVisionFrameMs = 0L;
 
@@ -308,15 +307,15 @@ public class OverlayBotService extends Service {
 
     private void ensureCaptureSurface(int realW, int realH, int dpi) {
         if (mediaProjection == null || realW < 100 || realH < 100) return;
-        int maxDim = screenRecorder.isRecording() ? 640 : 320;
+        if (screenRecorder.isRecording()) return;
         int targetW;
         int targetH;
         if (realW >= realH) {
-            targetW = maxDim;
-            targetH = Math.max(96, (int) Math.round((double) maxDim * realH / realW));
+            targetW = 320;
+            targetH = Math.max(96, (int) Math.round(320.0 * realH / realW));
         } else {
-            targetH = maxDim;
-            targetW = Math.max(96, (int) Math.round((double) maxDim * realW / realH));
+            targetH = 320;
+            targetW = Math.max(96, (int) Math.round(320.0 * realW / realH));
         }
         targetW &= ~1;
         targetH &= ~1;
@@ -387,21 +386,6 @@ public class OverlayBotService extends Service {
         boolean allowedOnScreen = !cfg.onlyShowInGame || BotAccessibilityService.isGameInForeground();
         BotAccessibilityService acc = BotAccessibilityService.getInstance();
 
-        int[] size = getTrueDisplaySizeAndDpi();
-        int realW = size[0];
-        int realH = size[1];
-        int dpi = size[2];
-        long now = SystemClock.uptimeMillis();
-
-        boolean hasFreshFrame = false;
-        if (mediaProjection != null && (cfg.botEnabled || screenRecorder.isRecording())) {
-            ensureCaptureSurface(realW, realH, dpi);
-            hasFreshFrame = readLatestFrame();
-            if (hasFreshFrame && screenRecorder.isRecording()) {
-                screenRecorder.encodeFrame(frameBuffer, capW, capH);
-            }
-        }
-
         if (!cfg.botEnabled || !allowedOnScreen || menuExpanded) {
             if (acc != null) {
                 acc.releaseMovementIfHeld();
@@ -426,10 +410,17 @@ public class OverlayBotService extends Service {
             return;
         }
 
+        int[] size = getTrueDisplaySizeAndDpi();
+        int realW = size[0];
+        int realH = size[1];
+        int dpi = size[2];
+        long now = SystemClock.uptimeMillis();
+
         ShellyVision.Observation obs = null;
         if (mediaProjection != null) {
-            if (hasFreshFrame) {
-                obs = analyzeCurrentFrame(cfg);
+            ensureCaptureSurface(realW, realH, dpi);
+            if (readLatestFrame()) {
+                obs = vision.analyze(frameBuffer, capW, capH, cfg);
                 lastVisionObs = obs;
                 lastVisionFrameMs = now;
             } else if (lastVisionObs != null && (now - lastVisionFrameMs) < 950L) {
@@ -916,41 +907,17 @@ public class OverlayBotService extends Service {
         }
     }
 
-    private ShellyVision.Observation analyzeCurrentFrame(BotConfig cfg) {
-        if (capW <= 320 || capH <= 180) {
-            return vision.analyze(frameBuffer, capW, capH, cfg);
-        }
-        int vw;
-        int vh;
-        if (capW >= capH) {
-            vw = 320;
-            vh = Math.max(96, (int) Math.round(320.0 * capH / capW));
-        } else {
-            vh = 320;
-            vw = Math.max(96, (int) Math.round(320.0 * capW / capH));
-        }
-        vw &= ~1;
-        vh &= ~1;
-        int need = vw * vh;
-        if (visionBuffer == null || visionBuffer.length != need) {
-            visionBuffer = new int[need];
-        }
-        for (int y = 0; y < vh; y++) {
-            int sy = (y * capH) / vh;
-            int srcRow = sy * capW;
-            int dstRow = y * vw;
-            for (int x = 0; x < vw; x++) {
-                visionBuffer[dstRow + x] = frameBuffer[srcRow + (x * capW) / vw];
-            }
-        }
-        return vision.analyze(visionBuffer, vw, vh, cfg);
-    }
-
     private void toggleScreenRecording() {
         if (screenRecorder.isRecording()) {
-            String saved = screenRecorder.stop(this);
             int[] sz = getTrueDisplaySizeAndDpi();
-            ensureCaptureSurface(sz[0], sz[1], sz[2]);
+            if (virtualDisplay != null && imageReader != null && capW >= 100 && capH >= 96) {
+                try {
+                    virtualDisplay.resize(capW, capH, sz[2]);
+                    virtualDisplay.setSurface(imageReader.getSurface());
+                } catch (Throwable ignored) {
+                }
+            }
+            String saved = screenRecorder.stop(this);
             Toast.makeText(this, "Відео збережено: " + saved, Toast.LENGTH_LONG).show();
             refreshUiLabels();
             return;
@@ -963,19 +930,33 @@ public class OverlayBotService extends Service {
             return;
         }
         int[] size = getTrueDisplaySizeAndDpi();
+        ensureCaptureSurface(size[0], size[1], size[2]);
+        if (virtualDisplay == null || imageReader == null) {
+            Toast.makeText(this, "Помилка: VirtualDisplay не готовий", Toast.LENGTH_LONG).show();
+            return;
+        }
         int rawW = Math.max(size[0], size[1]);
         int rawH = Math.min(size[0], size[1]);
-        int recW = Math.min(640, rawW) & ~15;
-        int recH = Math.max(240, (int) Math.round((double) recW * rawH / rawW)) & ~15;
-        // Single VirtualDisplay pipeline: zero extra createVirtualDisplay() calls
-        String err = screenRecorder.start(this, recW, recH);
+        int recW = Math.min(1280, rawW) & ~15;
+        int recH = Math.max(288, (int) Math.round((double) recW * rawH / rawW)) & ~15;
+
+        // GPU fan-out on the single existing VirtualDisplay (1280px, 24fps H.264 + live bot vision)
+        String err = screenRecorder.start(this, recW, recH, imageReader.getSurface(), capW, capH);
         if (err != null) {
             Toast.makeText(this, err, Toast.LENGTH_LONG).show();
         } else {
-            ensureCaptureSurface(size[0], size[1], size[2]);
+            try {
+                virtualDisplay.resize(recW, recH, size[2]);
+                virtualDisplay.setSurface(screenRecorder.getInputSurface());
+            } catch (Throwable t) {
+                screenRecorder.stop(this);
+                Toast.makeText(this, "Помилка resize: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                refreshUiLabels();
+                return;
+            }
             menuExpanded = false;
             if (menuPanel != null) menuPanel.setVisibility(View.GONE);
-            Toast.makeText(this, "🔴 Запис екрану почався (без повторного дозволу)", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "🔴 Запис " + recW + "x" + recH + " @ 24fps почався", Toast.LENGTH_SHORT).show();
         }
         refreshUiLabels();
     }
