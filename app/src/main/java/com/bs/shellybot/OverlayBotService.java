@@ -76,6 +76,7 @@ public class OverlayBotService extends Service {
     private final ScreenRecorderHelper screenRecorder = new ScreenRecorderHelper();
 
     private MediaProjection mediaProjection;
+    private volatile String lastProjectionError = "";
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
     private int capW = 0;
@@ -228,7 +229,10 @@ public class OverlayBotService extends Service {
             } else {
                 startForeground(NOTIF_ID, notif);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            if (withMediaProjectionType) {
+                lastProjectionError = "FGS: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+            }
             try {
                 Notification notif = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                         ? new Notification.Builder(this, CHANNEL_ID)
@@ -250,12 +254,14 @@ public class OverlayBotService extends Service {
             mediaProjection = mpm.getMediaProjection(resultCode, resultData);
             if (mediaProjection == null) return;
 
+            lastProjectionError = "";
             mediaProjection.registerCallback(new MediaProjection.Callback() {
                 @Override
                 public void onStop() {
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
+                            lastProjectionError = "Зупинено системою (onStop)";
                             releaseProjection();
                             refreshUiLabels();
                         }
@@ -266,7 +272,9 @@ public class OverlayBotService extends Service {
             int[] size = getTrueDisplaySizeAndDpi();
             ensureCaptureSurface(size[0], size[1], size[2]);
         } catch (Throwable t) {
+            lastProjectionError = t.getClass().getSimpleName() + ": " + t.getMessage();
             releaseProjection();
+            Toast.makeText(this, "Помилка захоплення: " + lastProjectionError, Toast.LENGTH_LONG).show();
         }
     }
 
@@ -315,7 +323,9 @@ public class OverlayBotService extends Service {
                 }
             }
         } catch (Throwable t) {
+            lastProjectionError = "Surface: " + t.getClass().getSimpleName() + ": " + t.getMessage();
             releaseProjection();
+            Toast.makeText(this, "Помилка екрана: " + lastProjectionError, Toast.LENGTH_LONG).show();
         }
     }
 
@@ -874,6 +884,13 @@ public class OverlayBotService extends Service {
             String saved = screenRecorder.stop(this);
             Toast.makeText(this, "Відео збережено: " + saved, Toast.LENGTH_LONG).show();
             refreshUiLabels();
+            return;
+        }
+        if (mediaProjection == null) {
+            String msg = lastProjectionError.isEmpty()
+                    ? "Відкрий Shelly Bot → «Запустити з розумним зором екрана» (1 дозвіл для бота і запису)"
+                    : "Немає захоплення: " + lastProjectionError;
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             return;
         }
         int[] size = getTrueDisplaySizeAndDpi();
