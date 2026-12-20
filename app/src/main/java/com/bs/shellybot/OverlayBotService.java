@@ -968,6 +968,27 @@ public class OverlayBotService extends Service {
         });
         body.addView(closeBtn, clp);
 
+        TextView stopSvcBtn = new TextView(this);
+        stopSvcBtn.setText("⏹ Вимкнути меню (з фону)");
+        stopSvcBtn.setGravity(Gravity.CENTER);
+        stopSvcBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        stopSvcBtn.setTextColor(Color.WHITE);
+        stopSvcBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        stopSvcBtn.setBackground(roundRect(0xFFB71C1C, 0xFFFF5252, dp(1), dp(8)));
+        stopSvcBtn.setPadding(dp(8), dp(7), dp(8), dp(7));
+        LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        stopLp.topMargin = dp(6);
+        stopSvcBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cfg.botEnabled = false;
+                menuExpanded = false;
+                stopSelf();
+            }
+        });
+        body.addView(stopSvcBtn, stopLp);
+
         scroll.addView(body);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(290));

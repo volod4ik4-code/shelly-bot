@@ -533,7 +533,7 @@ public final class ShellyVision {
 
         boolean isBlackLoading = sampleTotal > 0 && (darkCount / (float) sampleTotal) > 0.65f;
         boolean isBlueResultsBg = sampleTotal > 0 && (blueBgCount / (float) sampleTotal) > 0.42f;
-        detectPlayAgainButton(argb, width, height, obs);
+        detectPlayAgainButton(argb, width, height, !obs.hasCombatHud || isBlueResultsBg, obs);
 
         if (obs.hasLobbyPlayBtn || isBlackLoading) {
             liveHudStreak = 0;
@@ -1135,11 +1135,24 @@ public final class ShellyVision {
                 && (hypWhite / (float) hypTot) >= 0.015f;
     }
 
-    private static void detectPlayAgainButton(int[] argb, int w, int h, Observation obs) {
-        int x0 = clampInt((int) (w * 0.68f), 0, w - 1);
-        int x1 = clampInt((int) (w * 0.97f), 0, w - 1);
-        int y0 = clampInt((int) (h * 0.78f), 0, h - 1);
-        int y1 = clampInt((int) (h * 0.97f), 0, h - 1);
+    private static void detectPlayAgainButton(int[] argb, int w, int h, boolean allowBottomCenter, Observation obs) {
+        // 1. Bottom-right yellow "ІГРАТЬ" / "ГРАТИ" / "ГРАТИ ЗНОВУ"
+        if (scanYellowPlayBox(argb, w, h, 0.68f, 0.78f, 0.97f, 0.97f, 0.12f, obs)) {
+            return;
+        }
+        // 2. Post-match results screen bottom-center yellow "ГРАТИ ЗНОВУ" (when match ends without needing "Вийти"!)
+        if (allowBottomCenter) {
+            scanYellowPlayBox(argb, w, h, 0.34f, 0.78f, 0.67f, 0.97f, 0.11f, obs);
+        }
+    }
+
+    private static boolean scanYellowPlayBox(int[] argb, int w, int h,
+                                             float nx0, float ny0, float nx1, float ny1,
+                                             float minRatio, Observation obs) {
+        int x0 = clampInt((int) (w * nx0), 0, w - 1);
+        int x1 = clampInt((int) (w * nx1), 0, w - 1);
+        int y0 = clampInt((int) (h * ny0), 0, h - 1);
+        int y1 = clampInt((int) (h * ny1), 0, h - 1);
         long sumX = 0;
         long sumY = 0;
         int hits = 0;
@@ -1151,18 +1164,20 @@ public final class ShellyVision {
                 int r = (c >> 16) & 0xFF;
                 int g = (c >> 8) & 0xFF;
                 int b = c & 0xFF;
-                if (r > 210 && g > 145 && b < 75 && (r - b) > 140) {
+                if (r > 205 && g > 140 && b < 80 && (r - b) > 135) {
                     sumX += x;
                     sumY += y;
                     hits++;
                 }
             }
         }
-        if (total > 0 && (hits / (float) total) > 0.14f) {
+        if (total > 0 && (hits / (float) total) > minRatio) {
             obs.hasLobbyPlayBtn = true;
             obs.playBtnX = (sumX / (float) hits) / w;
             obs.playBtnY = (sumY / (float) hits) / h;
+            return true;
         }
+        return false;
     }
 
     private static void detectShowdownBlueExitButton(int[] argb, int w, int h, Observation obs) {

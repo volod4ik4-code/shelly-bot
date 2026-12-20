@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v5.1 ANTI-TELEPORT + FEEDBACK-SAFE RADAR SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v5.2 PLAY-AGAIN + STOP-SERVICE SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -838,6 +838,16 @@ public final class ShellySelfCheck {
         ShellyBrain.Decision exitDec = brain.decide(deadObs, cfg, 2.17f, 5000L);
         assertTrue(exitDec.tapPlayAgain && exitDec.playAgainX > 0.76f && exitDec.playAgainY > 0.82f,
                 "autoPlayAgain must tap Showdown Exit button first");
+
+        // Post-match blue results screen with bottom-center yellow "Грати знову" AND bottom-right blue "Вийти":
+        // MUST prioritize yellow "Грати знову" instead of spamming "Вийти"!
+        int[] playAgainCenter = new int[w * h];
+        Arrays.fill(playAgainCenter, 0xFF1E4CA8);
+        fillRect(playAgainCenter, w, h, 0.40f, 0.83f, 0.60f, 0.95f, 0xFFFFC107); // yellow Play Again at bottom-center
+        fillRect(playAgainCenter, w, h, 0.78f, 0.84f, 0.95f, 0.95f, 0xFF1E9BF0); // blue Exit at bottom-right
+        ShellyVision.Observation paObs = vision.analyze(playAgainCenter, w, h, cfg);
+        assertTrue(paObs.hasLobbyPlayBtn && !paObs.hasExitBtn && paObs.playBtnX > 0.42f && paObs.playBtnX < 0.58f,
+                "Bottom-center yellow Play Again must beat blue Exit button! play=" + paObs.hasLobbyPlayBtn + " exit=" + paObs.hasExitBtn);
 
         // Alive in match with blue water at bottom-right (self HP bar IS visible) -> must NOT falsely press Exit!
         fillRect(sdDead, w, h, 0.48f, 0.40f, 0.52f, 0.42f, 0xFF59FF39);
