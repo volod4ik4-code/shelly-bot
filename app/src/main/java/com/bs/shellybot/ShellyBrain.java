@@ -334,22 +334,34 @@ public final class ShellyBrain {
             }
         }
 
-        // 2. Poison gas escape (urgent gas overrides everything; mild distant gas ignored while A* routes around walls or sitting in bush)
+        // 2. Poison gas escape: route via A* around walls/acid-canals to the safest open cell instead of ramming into a wall!
         double hazMag = Math.hypot(obs.hazardPushX, obs.hazardPushY);
         if (obs.inPoisonGas || hazMag > (sittingInBush ? 0.58f : 0.45f)) {
-            mx = (obs.hazardPushX * aspect) * 1.65f + mx * 0.20f;
-            my = obs.hazardPushY * 1.65f + my * 0.20f;
-            d.longHoldMove = true;
+            boolean routedGas = false;
+            if (obs.scene != null && obs.scene.calibrated) {
+                TextMapEngine.PathStep gasPs = findGasEscapePath(obs, aspect);
+                if (gasPs != null && gasPs.found) {
+                    mx = gasPs.dirX;
+                    my = gasPs.dirY;
+                    d.longHoldMove = false;
+                    routedGas = true;
+                }
+            }
+            if (!routedGas) {
+                mx = (obs.hazardPushX * aspect) * 1.65f + mx * 0.20f;
+                my = obs.hazardPushY * 1.65f + my * 0.20f;
+                d.longHoldMove = true;
+            }
             d.afkMicroNudge = false;
-            stateLabel = "Вихід із газу!";
+            stateLabel = routedGas ? "A* вихід із газу!" : "Вихід із газу!";
         } else if (!spammingCloseBox && !sittingInBush && !aStarGuided && hazMag > 0.08f) {
             mx = mx * 0.65f + (obs.hazardPushX * aspect) * 0.95f;
             my = my * 0.65f + obs.hazardPushY * 0.95f;
             if (!obs.hasEnemy && !obs.hasPowerBox) stateLabel = "Обхід газу";
         }
 
-        // 3. Locked wall/water unstuck heading (breaks out of corners & walls; never drags AFK/Ambush out of a bush!)
-        if (nowMs < unstuckUntilMs && !obs.inPoisonGas && !spammingCloseBox && !sittingInBush) {
+        // 3. Locked wall/water unstuck heading (breaks out of corners & walls even during gas escape; never drags AFK/Ambush out of a bush!)
+        if (nowMs < unstuckUntilMs && !spammingCloseBox && !sittingInBush) {
             mx = unstuckHeadingX;
             my = unstuckHeadingY;
             d.longHoldMove = false;
@@ -1128,6 +1140,52 @@ public final class ShellyBrain {
         out.moveX = vx;
         out.moveY = vy;
         out.longHoldMove = true;
+    }
+
+    /**
+     * Picks the safest walkable non-gas cell aligned with the gas-escape direction and routes around '#' walls / '~' rivers via A*.
+     */
+    private TextMapEngine.PathStep findGasEscapePath(ShellyVision.Observation obs, float aspect) {
+        TextMapEngine.SceneText st = obs.scene;
+        if (st == null || !st.calibrated) return null;
+        float gxDir = obs.hazardPushX * aspect;
+        float gyDir = obs.hazardPushY;
+        float gLen = (float) Math.hypot(gxDir, gyDir);
+        if (gLen > 0.001f) {
+            gxDir /= gLen;
+            gyDir /= gLen;
+        }
+        int bestGx = -1;
+        int bestGy = -1;
+        float bestScore = -9999f;
+        for (int gy = 1; gy < TextMapEngine.GH - 1; gy++) {
+            for (int gx = 1; gx < TextMapEngine.GW - 1; gx++) {
+                char c = st.at(gx, gy);
+                if (c == '#' || c == '~' || c == 'X') continue;
+                int distFromSelf = Math.abs(gx - st.selfGx) + Math.abs(gy - st.selfGy);
+                if (distFromSelf < 2) continue;
+                // Count nearby 'X' gas cells within 2-tile radius (prefer wide open gas-free pockets)
+                int adjGas = 0;
+                for (int oy = -2; oy <= 2; oy++) {
+                    for (int ox = -2; ox <= 2; ox++) {
+                        if (st.at(gx + ox, gy + oy) == 'X') adjGas++;
+                    }
+                }
+                float dx = (gx - st.selfGx);
+                float dy = (gy - st.selfGy);
+                float align = (dx * gxDir + dy * gyDir);
+                float centerBonus = -0.35f * (float) Math.hypot(gx - TextMapEngine.GW * 0.5f, gy - TextMapEngine.GH * 0.5f);
+                float score = align * 1.4f - adjGas * 5.0f + centerBonus - distFromSelf * 0.15f;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestGx = gx;
+                    bestGy = gy;
+                }
+            }
+        }
+        if (bestGx < 0) return null;
+        TextMapEngine.PathStep ps = pathfinder.findPath(st, 3, bestGx, bestGy, aspect);
+        return ps.found ? ps : null;
     }
 
     private Decision decideBlindFallback(BotConfig cfg, long nowMs) {

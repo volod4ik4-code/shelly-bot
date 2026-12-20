@@ -1703,7 +1703,7 @@ public final class ShellyVision {
             }
         }
         if (kind == 1) {
-            boolean ready = darkCore <= 12 && (hits >= 16 || (auxA >= 8 && auxB >= 4));
+            boolean ready = darkCore <= 12 && (hits >= 16 || auxA >= 16 || (auxA >= 8 && auxB >= 4));
             if (ready) {
                 obs.superReady = true;
                 obs.liveSuperX = hits > 0 ? ((sumX / (float) hits) / w) : ((nx0 + nx1) * 0.5f);

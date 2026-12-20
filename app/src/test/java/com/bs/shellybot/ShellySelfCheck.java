@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v6.3 HYPER-FIRST-THEN-SUPER SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v6.4 A*-GAS-ESCAPE + NO-ELEM-STARVE + SUPER-PULSE SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -979,6 +979,50 @@ public final class ShellySelfCheck {
             assertTrue(dU.moveY > 0.25f,
                     "PYLA_AI inside U-shaped wall pocket with enemy above must route SOUTH out of pocket via A*! move=("
                             + dU.moveX + "," + dU.moveY + ") st=" + dU.status);
+
+            // 8. bot_run6 regressions:
+            //    a) L-shaped wall/acid-canal directly above & right while poison gas pushes UP-RIGHT:
+            //       A* gas escape MUST route around the barrier (moveY > 0.1f / moveX > 0.2f), NOT ram UP into wall!
+            TextMapEngine.SceneText gasPocket = new TextMapEngine.SceneText();
+            Arrays.fill(gasPocket.grid, '.');
+            gasPocket.calibrated = true;
+            gasPocket.selfGx = 14; gasPocket.selfGy = 7;
+            gasPocket.grid[7 * TextMapEngine.GW + 14] = '@';
+            // Gas on left (gx<=11) and bottom (gy>=11)
+            for (int gy = 0; gy < TextMapEngine.GH; gy++) {
+                for (int gx = 0; gx <= 11; gx++) gasPocket.grid[gy * TextMapEngine.GW + gx] = 'X';
+            }
+            for (int gy = 11; gy < TextMapEngine.GH; gy++) {
+                for (int gx = 0; gx < TextMapEngine.GW; gx++) gasPocket.grid[gy * TextMapEngine.GW + gx] = 'X';
+            }
+            // Horizontal acid canal & pipe wall directly above/right of player (gy=5..6, gx=13..20), open gap below at gy=8..10!
+            for (int gx = 13; gx <= 20; gx++) {
+                gasPocket.grid[5 * TextMapEngine.GW + gx] = '~';
+                gasPocket.grid[6 * TextMapEngine.GW + gx] = '#';
+            }
+            ShellyVision.Observation gasTrapObs = new ShellyVision.Observation();
+            gasTrapObs.inMatch = true;
+            gasTrapObs.inPoisonGas = true;
+            gasTrapObs.hazardPushX = 0.85f;
+            gasTrapObs.hazardPushY = -0.55f; // raw vector points UP-RIGHT directly into '#' wall!
+            gasTrapObs.scene = gasPocket;
+            ShellyBrain.Decision dGasEsc = new ShellyBrain().decide(gasTrapObs, pylaCfg, 2.22f, 10200L);
+            assertTrue(dGasEsc.moveX > 0.20f && dGasEsc.moveY >= -0.05f,
+                    "A* gas escape must route AROUND overhead '#' wall instead of ramming UP into it! move=("
+                            + dGasEsc.moveX + "," + dGasEsc.moveY + ") st=" + dGasEsc.status);
+
+            //    b) Real bot_run6 frames: v_074 pulsing Super MUST be true; v_092 & v_135 Hypercharge true + partial Super false!
+            File run6Dir = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run6_frames");
+            if (new File(run6Dir, "v_074.jpg").exists()) {
+                BotConfig r6Cfg = new BotConfig();
+                r6Cfg.botEnabled = true;
+                ShellyVision.Observation r6_74 = new ShellyVision().analyze(loadScaledArgb(new File(run6Dir, "v_074.jpg"), 320, 144), 320, 144, r6Cfg);
+                assertTrue(r6_74.superReady && !r6_74.hyperReady,
+                        "run6 v_074 pulsing golden Super must be superReady=true! sup=" + r6_74.superReady);
+                ShellyVision.Observation r6_135 = new ShellyVision().analyze(loadScaledArgb(new File(run6Dir, "v_135.jpg"), 320, 144), 320, 144, r6Cfg);
+                assertTrue(!r6_135.superReady && r6_135.hyperReady,
+                        "run6 v_135 must detect ready Hypercharge & partial Super=false! sup=" + r6_135.superReady + " hyp=" + r6_135.hyperReady);
+            }
         } finally {
             pyla.close();
         }

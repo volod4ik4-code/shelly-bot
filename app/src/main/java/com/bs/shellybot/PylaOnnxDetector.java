@@ -104,6 +104,7 @@ public final class PylaOnnxDetector {
     private ExecutorService workerExec;
     private long lastTileRunMs = 0L;
     private long lastElemRunMs = 0L;
+    private boolean lastRanTile = false;
     private volatile TileSnapshot latestTile = null;
     private boolean cachedHasElemModel = false;
     private boolean cachedHasBox = false;
@@ -213,10 +214,19 @@ public final class PylaOnnxDetector {
             public void run() {
                 try {
                     if (!closed && ready) {
-                        // Never run elem + tile on the same tick! Spread heavy models across frames so entity tracking stays ~200ms!
-                        boolean runTile = (latestTile == null) || ((nowMs - lastTileRunMs) >= 900L);
-                        boolean runElem = !runTile && (!cachedHasElemModel || ((nowMs - lastElemRunMs) >= 700L));
+                        // Fair alternation: never let slow tileDetector starve gamemodeElementsModel (prevents ghost boxes & 2x faster entity updates!)
+                        boolean tileDue = (latestTile == null) || ((nowMs - lastTileRunMs) >= 1150L);
+                        boolean elemDue = elemSession != null && (!cachedHasElemModel || ((nowMs - lastElemRunMs) >= 650L));
+                        boolean runElem = elemDue && (!tileDue || lastRanTile);
+                        boolean runTile = tileDue && !runElem;
                         PylaResult res = runInferenceInternal(frameRef, w, h, nowMs, runTile, runElem);
+                        if (runTile) {
+                            lastTileRunMs = res.timestampMs;
+                            lastRanTile = true;
+                        } else if (runElem) {
+                            lastElemRunMs = res.timestampMs;
+                            lastRanTile = false;
+                        }
                         latestResult = res;
                         lastError = "";
                     }
@@ -288,14 +298,17 @@ public final class PylaOnnxDetector {
                     lastElemRunMs = nowMs;
                 } else if (cachedHasElemModel) {
                     res.hasElementsModel = true;
-                    res.hasPowerBox = cachedHasBox;
-                    res.boxX = cachedBoxX;
-                    res.boxY = cachedBoxY;
-                    res.boxConf = cachedBoxConf;
-                    res.hasPowerCube = cachedHasCube;
-                    res.cubeX = cachedCubeX;
-                    res.cubeY = cachedCubeY;
-                    res.cubeConf = cachedCubeConf;
+                    boolean freshElem = (nowMs - lastElemRunMs) <= 1800L;
+                    if (freshElem) {
+                        res.hasPowerBox = cachedHasBox;
+                        res.boxX = cachedBoxX;
+                        res.boxY = cachedBoxY;
+                        res.boxConf = cachedBoxConf;
+                        res.hasPowerCube = cachedHasCube;
+                        res.cubeX = cachedCubeX;
+                        res.cubeY = cachedCubeY;
+                        res.cubeConf = cachedCubeConf;
+                    }
                 }
             }
         } finally {
