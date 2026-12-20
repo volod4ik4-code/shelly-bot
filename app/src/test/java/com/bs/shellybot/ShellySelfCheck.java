@@ -750,6 +750,19 @@ public final class ShellySelfCheck {
                 vis74.applyPylaResult(o74, stalePyla);
                 assertTrue(o74.hasEnemy && o74.enemyRange < 0.45f,
                         "v_074: live <1ms point-blank enemy 5900 must beat 900ms stale PylaAI ghost! r=" + o74.enemyRange);
+
+                // When PylaAI sees ZERO enemies, a color-heuristic red wall/crate MUST NEVER create a fake enemy!
+                ShellyVision.Observation oFake = new ShellyVision.Observation();
+                oFake.inMatch = true;
+                oFake.hasEnemy = true;
+                oFake.enemyX = 0.62f;
+                oFake.enemyY = 0.48f;
+                PylaOnnxDetector.PylaResult noEnemyPyla = new PylaOnnxDetector.PylaResult();
+                noEnemyPyla.hasPlayer = true; noEnemyPyla.playerX = 0.50f; noEnemyPyla.playerY = 0.50f;
+                noEnemyPyla.hasEnemy = false;
+                vis74.applyPylaResult(oFake, noEnemyPyla);
+                assertTrue(!oFake.hasEnemy,
+                        "When PylaAI sees ZERO enemies, color-heuristic red wall/crate must NEVER become a fake enemy!");
             }
 
             // 3h. Real bot_run4 v_101 (80% green HP), v_086 (71% green HP), & v_116 (22% red low HP) via live PylaAI fusion!

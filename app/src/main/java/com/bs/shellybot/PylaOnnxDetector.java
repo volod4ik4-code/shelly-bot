@@ -35,7 +35,7 @@ public final class PylaOnnxDetector {
     private static final int TILE_W = 832;
     private static final int TILE_H = 480;
     private static final float ENT_CONF_PLAYER = 0.42f;
-    private static final float ENT_CONF_ENEMY = 0.42f;
+    private static final float ENT_CONF_ENEMY = 0.50f;
     private static final float ELEM_CONF_BOX = 0.36f;
     private static final float ELEM_CONF_CUBE = 0.28f;
     private static final float PAD_VAL = 114f / 255f;

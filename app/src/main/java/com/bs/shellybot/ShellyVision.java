@@ -682,11 +682,25 @@ public final class ShellyVision {
             liveRange = 9.0f;
         }
 
+        // Trust PylaAI neural mainInGameModel 100% for enemy presence so red walls, crates & map props
+        // can NEVER trigger fake enemies! Only allow <1ms live crimson-HP tracking to de-lag an ALREADY
+        // neural-confirmed enemy (not overlapping a Power Box or neural wall '#').
+        boolean liveNearBox = liveHasEnemy && pyla.hasPowerBox
+                && Math.hypot(liveEx - pyla.boxX, liveEy - pyla.boxY) < 0.08f;
+        boolean liveOnWall = liveHasEnemy && pyla.hasTileMap
+                && obs.scene != null
+                && pyla.grid[clampInt((int) (liveEy * TextMapEngine.GH), 0, TextMapEngine.GH - 1) * TextMapEngine.GW
+                        + clampInt((int) (liveEx * TextMapEngine.GW), 0, TextMapEngine.GW - 1)] == '#';
+        if (liveNearBox || liveOnWall) {
+            liveHasEnemy = false;
+            liveRange = 9.0f;
+        }
+
         boolean usePylaEnemy = pyla.hasEnemy;
-        if (liveHasEnemy && liveRange <= 1.25f) {
-            boolean pylaLooksLagging = pyla.lastInferMs > 260 && pyla.hasEnemy
-                    && Math.hypot(liveEx - pyla.enemyX, liveEy - pyla.enemyY) > 0.12f;
-            if (!pyla.hasEnemy || liveRange < pylaRange - 0.16f || pylaLooksLagging) {
+        if (pyla.hasEnemy && liveHasEnemy && liveRange <= 1.00f) {
+            float distToPyla = (float) Math.hypot(liveEx - pyla.enemyX, liveEy - pyla.enemyY);
+            boolean pylaLooksLagging = pyla.lastInferMs > 450 && distToPyla > 0.12f;
+            if (distToPyla <= 0.14f || pylaLooksLagging) {
                 usePylaEnemy = false;
             }
         }
@@ -705,7 +719,7 @@ public final class ShellyVision {
             prevEnemyX = pyla.enemyX;
             prevEnemyY = pyla.enemyY;
             hadPrevEnemy = true;
-        } else if (liveHasEnemy && liveRange <= 1.25f) {
+        } else if (pyla.hasEnemy && liveHasEnemy && liveRange <= 1.00f) {
             obs.hasEnemy = true;
             obs.enemyX = liveEx;
             obs.enemyY = liveEy;
@@ -716,7 +730,7 @@ public final class ShellyVision {
             obs.hasEnemy = false;
             obs.enemyRange = 9.0f;
             hadPrevEnemy = false;
-            // If both live & neural detectors confirm ZERO enemies on screen, never fake-dodge static red props!
+            // If PylaAI neural detector confirms ZERO enemies on screen, never fake-dodge static red props!
             if (recentEnemyTicks <= 0) {
                 obs.hasThreat = false;
             }
