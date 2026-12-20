@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v4.3 PylaAI ONNX + RADAR HUD SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v4.4 PylaAI ONNX + STRICT WALL LOS SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -560,6 +560,31 @@ public final class ShellySelfCheck {
         ShellyVision.Observation wcObs = new ShellyVision().analyze(wallCrate, 320, 144, new BotConfig());
         assertTrue(!wcObs.hasPowerBox && !wcObs.hasEnemy,
                 "Plain wooden wall crate with no white HP digits must NOT be detected as Power Cube box or enemy!");
+
+        // Strict 1-tile wall LOS: even at point-blank (r=0.25) across a 1-tile wall, Shelly MUST NOT shoot normal attack!
+        TextMapEngine.SceneText thinWall = new TextMapEngine.SceneText();
+        Arrays.fill(thinWall.grid, '.');
+        thinWall.calibrated = true;
+        thinWall.selfGx = 10;
+        thinWall.selfGy = 7;
+        thinWall.grid[7 * TextMapEngine.GW + 10] = '@';
+        thinWall.grid[7 * TextMapEngine.GW + 11] = '#'; // single 1-tile wall right between Shelly and enemy!
+        thinWall.grid[7 * TextMapEngine.GW + 12] = 'E';
+        thinWall.enemyLos = TextMapEngine.hasLineOfSight(thinWall, 10, 7, 12, 7);
+        assertTrue(!thinWall.enemyLos, "Single 1-tile '#' wall right between player and enemy MUST block LOS!");
+
+        ShellyVision.Observation behindWall = new ShellyVision.Observation();
+        behindWall.inMatch = true;
+        behindWall.hasEnemy = true;
+        behindWall.enemyDx = 0.06f;
+        behindWall.enemyRange = 0.25f;
+        behindWall.ammoCount = 3;
+        behindWall.scene = thinWall;
+        BotConfig wallCfg = new BotConfig();
+        wallCfg.botEnabled = true;
+        ShellyBrain.Decision dWall = new ShellyBrain().decide(behindWall, wallCfg, 2.22f, 1000L);
+        assertTrue(!dWall.fireAttack && !dWall.tapGadget,
+                "Shelly MUST NOT waste normal attack or gadget shooting into a 1-tile wall at point-blank!");
     }
 
     private static void testPylaOnnxNeuralEngineOnRealFrames() throws Exception {

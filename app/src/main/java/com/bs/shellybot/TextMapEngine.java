@@ -496,14 +496,9 @@ public final class TextMapEngine {
 
         while (true) {
             if (!(cx == x0 && cy == y0) && !(cx == x1 && cy == y1)) {
-                // Skip cells right next to target (target sprite may overlap 1 cell)
-                if (Math.abs(cx - x1) + Math.abs(cy - y1) > 1 && Math.abs(cx - x0) + Math.abs(cy - y0) > 1) {
-                    if (st.at(cx, cy) == '#') {
-                        wallHits++;
-                        if (wallHits >= 2) {
-                            return false;
-                        }
-                    }
+                // Any solid '#' wall cell between player and target blocks normal shots (even 1-tile walls right next to us!)
+                if (st.at(cx, cy) == '#') {
+                    return false;
                 }
             }
             if (cx == x1 && cy == y1) break;

@@ -155,8 +155,9 @@ public final class ShellyBrain {
 
         boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
         boolean allowBoxFarm = cfg.mode != BotConfig.Mode.AFK;
+        boolean boxClearLos = obs.scene == null || !obs.scene.calibrated || obs.scene.boxLos;
         boolean boxVisibleClose = allowBoxFarm && !enemyInRadar && obs.hasPowerBox
-                && !obs.inPoisonGas && obs.boxRange <= 0.56f;
+                && !obs.inPoisonGas && obs.boxRange <= 0.56f && boxClearLos;
         if (boxVisibleClose) {
             boxStickUntilMs = nowMs + 650L;
         }
@@ -639,9 +640,10 @@ public final class ShellyBrain {
             return;
         }
         if (cfg.mode != BotConfig.Mode.AFK && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas) {
-            // Approaching box (0.56..0.72) with 2+ shells -> start firing while closing in
+            // Approaching box (0.56..0.72) with 2+ shells and clear LOS -> start firing while closing in
+            boolean boxClearLos = obs.scene == null || !obs.scene.calibrated || obs.scene.boxLos;
             int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
-            if (obs.boxRange <= 0.72f && liveAmmo >= 2 && (nowMs - lastFireMs) >= 300L) {
+            if (boxClearLos && obs.boxRange <= 0.72f && liveAmmo >= 2 && (nowMs - lastFireMs) >= 300L) {
                 float bdx = obs.boxDx * aspect;
                 float bdy = obs.boxDy;
                 float mag = (float) Math.hypot(bdx, bdy);
@@ -680,6 +682,8 @@ public final class ShellyBrain {
         }
         d.autoTapAim = !cfg.aimSwipe || obs.enemyRange <= 0.52f;
 
+        boolean wallBlockingShot = obs.scene != null && obs.scene.calibrated && !obs.scene.enemyLos;
+
         // 1. Purple Hypercharge: pop when closing into kill range (<=0.78) so speed boost + Double Barrel Super land point-blank!
         if (cfg.autoHyper && obs.hyperReady && (nowMs - lastHyperMs) > 4500L && obs.enemyRange <= 0.78f) {
             d.tapHyper = true;
@@ -688,8 +692,8 @@ public final class ShellyBrain {
             return;
         }
 
-        // 2. Green Gadget: use at 0.58..1.35 either to close gap (Fast Forward) or turn far 680 shots into full Clay Pigeons beam!
-        if (cfg.autoGadget && obs.gadgetReady && (nowMs - lastGadgetMs) > 6500L
+        // 2. Green Gadget: only pop when line-of-sight is NOT blocked by a wall!
+        if (cfg.autoGadget && !wallBlockingShot && obs.gadgetReady && (nowMs - lastGadgetMs) > 6500L
                 && obs.enemyRange >= 0.58f && obs.enemyRange <= 1.35f) {
             d.tapGadget = true;
             lastGadgetMs = nowMs;
@@ -703,18 +707,17 @@ public final class ShellyBrain {
             return;
         }
 
-        // 3. SUPER SHELL (6480 dmg at point-blank + instant next-Super chain refund!):
+        // 3. SUPER SHELL (6480 dmg at point-blank + breaks walls if enemy is right behind a wall within 0.45!):
         float superMaxRange = hyperActive ? 0.56f : (obs.selfHp < 0.28f ? 0.65f : KILL_ZONE_RANGE);
-        if (cfg.autoSuper && obs.superReady && obs.enemyRange <= superMaxRange) {
+        if (cfg.autoSuper && obs.superReady && obs.enemyRange <= superMaxRange
+                && (!wallBlockingShot || obs.enemyRange <= KILL_ZONE_RANGE)) {
             d.fireSuper = true;
             lastFireMs = nowMs;
             return;
         }
 
         // 4. BUCKSHOT DAMAGE-FALLOFF DISCIPLINE:
-        // Never waste normal shells shooting into a solid '#' wall detected on the ASCII text map!
-        boolean wallBlockingShot = obs.scene != null && obs.scene.calibrated
-                && !obs.scene.enemyLos && obs.enemyRange > 0.30f;
+        // Never waste normal shells shooting into a '#' wall at ANY distance (even point-blank across a 1-tile wall!)
         if (wallBlockingShot) {
             return;
         }
