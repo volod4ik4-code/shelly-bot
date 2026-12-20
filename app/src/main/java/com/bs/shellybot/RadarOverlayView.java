@@ -273,14 +273,16 @@ public final class RadarOverlayView extends View {
             }
         }
 
-        // 3. Shelly damage rings: outer 100% chip (680 dmg) & inner 45% MAX BURST (3400 / 6480!)
-        float rx = ShellyVision.CONE_RADIUS_X * w;
-        float ry = ShellyVision.CONE_RADIUS_Y * h;
+        // 3. Shelly damage rings: outer radar (30% tighter = 0.70x) & inner 45% MAX BURST (3400 / 6480!)
+        float baseRx = ShellyVision.CONE_RADIUS_X * w;
+        float baseRy = ShellyVision.CONE_RADIUS_Y * h;
+        float rx = baseRx * ShellyBrain.OUTER_RADAR_RANGE;
+        float ry = baseRy * ShellyBrain.OUTER_RADAR_RANGE;
         coneRect.set(sx - rx, sy - ry, sx + rx, sy + ry);
         canvas.drawOval(coneRect, outerConePaint);
 
-        float krx = rx * ShellyBrain.KILL_ZONE_RANGE;
-        float kry = ry * ShellyBrain.KILL_ZONE_RANGE;
+        float krx = baseRx * ShellyBrain.KILL_ZONE_RANGE;
+        float kry = baseRy * ShellyBrain.KILL_ZONE_RANGE;
         coneRect.set(sx - krx, sy - kry, sx + krx, sy + kry);
         canvas.drawOval(coneRect, killZonePaint);
 

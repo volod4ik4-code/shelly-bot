@@ -9,7 +9,8 @@ package com.bs.shellybot;
 public final class ShellyBrain {
 
     public static final float KILL_ZONE_RANGE = 0.45f;
-    public static final float MID_DAMAGE_RANGE = 0.72f;
+    public static final float MID_DAMAGE_RANGE = 0.62f;
+    public static final float OUTER_RADAR_RANGE = 0.70f; // 30% smaller outer radar ring
 
     public static final class Decision {
         public boolean active;
@@ -168,7 +169,7 @@ public final class ShellyBrain {
             lowHpHealHold = false;
         }
 
-        boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
+        boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= OUTER_RADAR_RANGE + 0.05f;
         boolean allowBoxFarm = cfg.mode != BotConfig.Mode.AFK;
         // Never dive past closer enemies or at low HP under fire to grab a distant Power Cube!
         boolean safeForCube = !obs.hasEnemy
@@ -827,8 +828,8 @@ public final class ShellyBrain {
 
     private void evaluatePylaAiFire(ShellyVision.Observation obs, BotConfig cfg, float aspect,
                                     boolean spammingCloseBox, long nowMs, Decision d) {
-        final float PYLA_ATTACK_RANGE = 0.92f;
-        final float PYLA_SUPER_RANGE = 0.72f;
+        final float PYLA_ATTACK_RANGE = OUTER_RADAR_RANGE;
+        final float PYLA_SUPER_RANGE = OUTER_RADAR_RANGE;
 
         if (spammingCloseBox) {
             d.autoTapAim = true;
@@ -947,7 +948,7 @@ public final class ShellyBrain {
             lowHpHealHold = false;
         }
 
-        boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
+        boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= OUTER_RADAR_RANGE + 0.05f;
         if (spammingCloseBox) {
             // Almost point-blank to Power Cube box with ZERO enemies in radar -> NONSTOP ATTACK SPAM!
             d.autoTapAim = true;
@@ -980,8 +981,8 @@ public final class ShellyBrain {
         if (!obs.hasEnemy) {
             return;
         }
-        // Never shoot, super, hyper, or gadget at enemies outside the 100% radar ring!
-        if (obs.enemyRange > 1.00f) {
+        // Never shoot, super, hyper, or gadget at enemies outside the outer radar ring (<=0.70)!
+        if (obs.enemyRange > OUTER_RADAR_RANGE) {
             return;
         }
         // so passive HP regeneration kicks in! Still defend point-blank inside the smallest ring (<=45%).
@@ -1020,9 +1021,9 @@ public final class ShellyBrain {
             return;
         }
 
-        // 2. Green Gadget: only pop inside radar (<=1.00) when line-of-sight is NOT blocked by a wall!
+        // 2. Green Gadget: only pop inside outer radar (<=0.70) when line-of-sight is NOT blocked by a wall!
         if (cfg.autoGadget && !wallBlockingShot && obs.gadgetReady && (nowMs - lastGadgetMs) > 6500L
-                && obs.enemyRange >= 0.58f && obs.enemyRange <= 1.00f) {
+                && obs.enemyRange >= 0.55f && obs.enemyRange <= OUTER_RADAR_RANGE) {
             d.tapGadget = true;
             lastGadgetMs = nowMs;
             gadgetActiveUntilMs = nowMs + 5000L;

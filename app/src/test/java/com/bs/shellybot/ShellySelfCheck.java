@@ -72,9 +72,9 @@ public final class ShellySelfCheck {
         farTwoAmmo.inMatch = true;
         farTwoAmmo.hasEnemy = true;
         farTwoAmmo.ammoCount = 2;
-        farTwoAmmo.enemyDx = 0.245f * 0.88f;
-        farTwoAmmo.enemyRange = 0.88f;
-        // Consume 1 virtual shell first at 3/3
+        farTwoAmmo.enemyDx = 0.245f * 0.66f;
+        farTwoAmmo.enemyRange = 0.66f;
+        // Consume 1 virtual shell first at 3/3 inside 0.70 outer radar
         farTwoAmmo.ammoCount = 3;
         ShellyBrain.Decision chipOnce = brain2.decide(farTwoAmmo, cfg, 2.17f, 2000L);
         assertTrue(chipOnce.fireAttack, "May chip 1 shell at full 3/3 ammo to build first Super");
@@ -82,7 +82,7 @@ public final class ShellySelfCheck {
         farTwoAmmo.ammoCount = 2;
         ShellyBrain.Decision saveTwo = brain2.decide(farTwoAmmo, cfg, 2.17f, 2600L);
         assertTrue(!saveTwo.fireAttack && saveTwo.moveX > 0.4f,
-                "Must NOT dump 2nd/3rd shells for 680 dmg at 0.88 range; must save for 3400 point-blank!");
+                "Must NOT dump 2nd/3rd shells for 680 dmg at 0.66 range; must save for 3400 point-blank!");
     }
 
     private static void testRealUploadedGameplayFrames() throws Exception {
@@ -1147,31 +1147,31 @@ public final class ShellySelfCheck {
         obsOut.hasEnemy = true;
         obsOut.gadgetReady = true;
         obsOut.ammoCount = 3;
-        obsOut.enemyDx = 0.245f * 1.15f;
-        obsOut.enemyRange = 1.15f;
+        obsOut.enemyDx = 0.245f * 0.80f;
+        obsOut.enemyRange = 0.80f;
         ShellyBrain.Decision dOut = brain.decide(obsOut, cfg, 2.17f, 9000L);
         assertTrue(!dOut.tapGadget && !dOut.fireAttack && !dOut.fireSuper,
-                "Bot must NEVER shoot or pop Gadget at enemy outside 100% radar (1.15)!");
+                "Bot must NEVER shoot or pop Gadget at enemy outside 0.70 outer radar (0.80)!");
 
-        // Enemy inside outer radar ring (0.92x): Gadget (Clay Pigeons) is ready!
+        // Enemy inside outer radar ring (0.66x): Gadget (Clay Pigeons) is ready!
         ShellyVision.Observation obs = new ShellyVision.Observation();
         obs.inMatch = true;
         obs.hasEnemy = true;
         obs.gadgetReady = true;
         obs.liveGadgetX = 0.82f;
         obs.liveGadgetY = 0.88f;
-        obs.enemyDx = 0.245f * 0.92f;
+        obs.enemyDx = 0.245f * 0.66f;
         obs.enemyDy = 0f;
-        obs.enemyRange = 0.92f;
+        obs.enemyRange = 0.66f;
 
         ShellyBrain.Decision d1 = brain.decide(obs, cfg, 2.17f, 10000L);
-        assertTrue(d1.tapGadget, "Shelly must activate Green Gadget when enemy is at 0.92x inside radar");
+        assertTrue(d1.tapGadget, "Shelly must activate Green Gadget when enemy is at 0.66x inside 0.70 outer radar");
 
-        // Next tick (within 5s Clay Pigeons window): Shelly must fire inside radar at 0.92x!
+        // Next tick (within 5s Clay Pigeons window): Shelly must fire inside 0.70 outer radar!
         obs.gadgetReady = false;
         ShellyBrain.Decision d2 = brain.decide(obs, cfg, 2.17f, 10500L);
         assertTrue(d2.fireAttack && !d2.autoTapAim,
-                "While Clay Pigeons Gadget is active, Shelly must directional-snipe inside 1.00x radar");
+                "While Clay Pigeons Gadget is active, Shelly must directional-snipe inside 0.70x outer radar");
     }
 
     private static void testSpawnMapPushAndNoStall() {
