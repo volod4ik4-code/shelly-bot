@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v6.6 30FPS-WALL-SCROLL-COMPENSATION + PIPE-WALLS SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v6.7 STRICT-RADAR-FIRE-CAP + SELF-BAR-FIX SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -1105,25 +1105,37 @@ public final class ShellySelfCheck {
         cfg.botEnabled = true;
         ShellyBrain brain = new ShellyBrain();
 
-        // Enemy at extended range (1.15x cone): out of normal shotgun range, but Gadget (Clay Pigeons) is ready!
+        // Enemy outside 100% radar (1.15x): MUST NOT fire or pop Gadget!
+        ShellyVision.Observation obsOut = new ShellyVision.Observation();
+        obsOut.inMatch = true;
+        obsOut.hasEnemy = true;
+        obsOut.gadgetReady = true;
+        obsOut.ammoCount = 3;
+        obsOut.enemyDx = 0.245f * 1.15f;
+        obsOut.enemyRange = 1.15f;
+        ShellyBrain.Decision dOut = brain.decide(obsOut, cfg, 2.17f, 9000L);
+        assertTrue(!dOut.tapGadget && !dOut.fireAttack && !dOut.fireSuper,
+                "Bot must NEVER shoot or pop Gadget at enemy outside 100% radar (1.15)!");
+
+        // Enemy inside outer radar ring (0.92x): Gadget (Clay Pigeons) is ready!
         ShellyVision.Observation obs = new ShellyVision.Observation();
         obs.inMatch = true;
         obs.hasEnemy = true;
         obs.gadgetReady = true;
         obs.liveGadgetX = 0.82f;
         obs.liveGadgetY = 0.88f;
-        obs.enemyDx = 0.245f * 1.15f;
+        obs.enemyDx = 0.245f * 0.92f;
         obs.enemyDy = 0f;
-        obs.enemyRange = 1.15f;
+        obs.enemyRange = 0.92f;
 
         ShellyBrain.Decision d1 = brain.decide(obs, cfg, 2.17f, 10000L);
-        assertTrue(d1.tapGadget, "Shelly must activate Green Gadget when enemy is at 1.15x extended poke range");
+        assertTrue(d1.tapGadget, "Shelly must activate Green Gadget when enemy is at 0.92x inside radar");
 
-        // Next tick (within 5s Clay Pigeons window): Shelly must fire extended-range sniper shot at 1.15x!
+        // Next tick (within 5s Clay Pigeons window): Shelly must fire inside radar at 0.92x!
         obs.gadgetReady = false;
         ShellyBrain.Decision d2 = brain.decide(obs, cfg, 2.17f, 10500L);
         assertTrue(d2.fireAttack && !d2.autoTapAim,
-                "While Clay Pigeons Gadget is active, Shelly must directional-snipe up to 1.36x range");
+                "While Clay Pigeons Gadget is active, Shelly must directional-snipe inside 1.00x radar");
     }
 
     private static void testSpawnMapPushAndNoStall() {

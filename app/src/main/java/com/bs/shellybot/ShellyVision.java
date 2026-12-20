@@ -675,8 +675,9 @@ public final class ShellyVision {
         float liveRange = liveHasEnemy ? computeShellyRange(liveEx - obs.selfX, liveEy - obs.selfY) : 9.0f;
         float pylaRange = pyla.hasEnemy
                 ? computeShellyRange(pyla.enemyX - obs.selfX, pyla.enemyY - obs.selfY) : 9.0f;
-        if (liveHasEnemy && Math.abs(liveEx - obs.selfX) < 0.036f && Math.abs(liveEy - obs.selfY) < 0.055f
-                && (!pyla.hasEnemy || pylaRange > 0.35f)) {
+        // Reject heuristic crimson bars sitting directly on top of our own neural player (e.g. Ash low-HP / rage bar on v_067, v_217, v_219);
+        // PylaAI ONNX already tracks real melee enemies standing right next to us!
+        if (liveHasEnemy && Math.abs(liveEx - obs.selfX) < 0.036f && Math.abs(liveEy - obs.selfY) < 0.055f) {
             liveHasEnemy = false;
             liveRange = 9.0f;
         }

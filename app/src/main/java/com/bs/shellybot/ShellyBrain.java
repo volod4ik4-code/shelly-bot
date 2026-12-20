@@ -961,7 +961,10 @@ public final class ShellyBrain {
         if (!obs.hasEnemy) {
             return;
         }
-        // Below 50% HP (until recovered to >=75%): hold fire against enemies in the 2nd outer ring (>45% KILL_ZONE_RANGE)
+        // Never shoot, super, hyper, or gadget at enemies outside the 100% radar ring!
+        if (obs.enemyRange > 1.00f) {
+            return;
+        }
         // so passive HP regeneration kicks in! Still defend point-blank inside the smallest ring (<=45%).
         if (lowHpHealHold && obs.enemyRange > KILL_ZONE_RANGE) {
             return;
@@ -998,9 +1001,9 @@ public final class ShellyBrain {
             return;
         }
 
-        // 2. Green Gadget: only pop when line-of-sight is NOT blocked by a wall!
+        // 2. Green Gadget: only pop inside radar (<=1.00) when line-of-sight is NOT blocked by a wall!
         if (cfg.autoGadget && !wallBlockingShot && obs.gadgetReady && (nowMs - lastGadgetMs) > 6500L
-                && obs.enemyRange >= 0.58f && obs.enemyRange <= 1.35f) {
+                && obs.enemyRange >= 0.58f && obs.enemyRange <= 1.00f) {
             d.tapGadget = true;
             lastGadgetMs = nowMs;
             gadgetActiveUntilMs = nowMs + 5000L;
@@ -1043,8 +1046,8 @@ public final class ShellyBrain {
             return;
         }
 
-        // Case B: Clay Pigeons Gadget active -> narrow long-range beam hits multiple pellets up to 1.35x!
-        if (gadgetActive && obs.enemyRange <= 1.35f) {
+        // Case B: Clay Pigeons Gadget active -> narrow beam inside radar (<=1.00)!
+        if (gadgetActive && obs.enemyRange <= 1.00f) {
             d.fireAttack = true;
             virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
             lastFireMs = nowMs;
