@@ -312,7 +312,7 @@ public final class RadarOverlayView extends View {
                 : (d.spamAttack ? "💥СПАМ" : (d.fireAttack ? "🔫АТАКА" : (d.tapPlayAgain ? "🔘UI" : "—"))))))
                 : "—";
         drawTag(canvas, "⚡ " + bannerAction + " | " + bannerMove + " | " + bannerFire,
-                w * 0.50f - 140f, Math.max(30f, h * 0.085f), 0xFFF3E5F5);
+                w * 0.50f - 140f, Math.max(48f, h * 0.145f), 0xFFF3E5F5);
 
         drawTelemetryPanel(canvas, w, h, cfg, o, d, wallCells, bushCells, waterCells, gasCells);
     }

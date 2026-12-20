@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v5.2 PLAY-AGAIN + STOP-SERVICE SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v5.3 XNNPACK + ASYNC TILE + GAS-CUBE + CUTOUT SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -691,6 +691,26 @@ public final class ShellySelfCheck {
                 int[] px27 = loadScaledArgb(f27, 640, 288);
                 PylaOnnxDetector.PylaResult r27 = pyla.inferSync(px27, 640, 288, 3500L);
                 assertTrue(r27.hasPowerCube, "f_027 at 640x288 must detect dropped green power_cube! conf=" + r27.cubeConf);
+            }
+
+            // 3c. bot_run3 v_085.jpg: dropped green cube INSIDE poison gas ('X') MUST be rejected so bot never suicides into gas!
+            File v85 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run3_frames/v_085.jpg");
+            if (v85.exists()) {
+                int[] px85 = loadScaledArgb(v85, 640, 288);
+                int[] px85Small = loadScaledArgb(v85, 320, 144);
+                ShellyVision vis85 = new ShellyVision();
+                ShellyVision.Observation o85 = vis85.analyze(px85Small, 320, 144, cfg);
+                PylaOnnxDetector.PylaResult r85 = pyla.inferSync(px85, 640, 288, 3600L);
+                vis85.applyPylaResult(o85, r85);
+                assertTrue(!o85.hasPowerCube, "v_085: power_cube sitting inside poison gas ('X') must be rejected!");
+            }
+
+            // 3d. bot_run3 v_106.jpg: player standing on open purple floor with green foot-ring MUST NOT report inBush=true!
+            File v106 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run3_frames/v_106.jpg");
+            if (v106.exists()) {
+                int[] px106Small = loadScaledArgb(v106, 320, 144);
+                ShellyVision.Observation o106 = new ShellyVision().analyze(px106Small, 320, 144, cfg);
+                assertTrue(!o106.inBush, "v_106: green player foot ring on open floor must NOT report inBush=true!");
             }
 
             // 4. Dropped green Power Cube pickup: Shelly walks straight to cube without wasting ammo!

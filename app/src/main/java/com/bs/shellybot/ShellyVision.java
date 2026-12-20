@@ -344,7 +344,7 @@ public final class ShellyVision {
                 } else if (!isAcidRiver && !isBlueWater && isBushPixel(r, g, b, false)) {
                     // Multi-theme Showdown bushes (classic green, spooky teal, desert golden-yellow/olive)
                     bushGrid[idx] = true;
-                    if (range < 0.32f) nearBushHits++;
+                    if (range < 0.16f) nearBushHits++;
                 }
 
                 // Multi-color enemy projectile energy (crimson/red/magenta glow OR fiery orange-yellow/white bullet core)
@@ -677,10 +677,24 @@ public final class ShellyVision {
             if (obs.hasPowerBox) {
                 int bx = obs.scene.nxToGx(obs.boxX);
                 int by = obs.scene.nyToGy(obs.boxY);
-                if (!(bx == obs.scene.selfGx && by == obs.scene.selfGy)) {
-                    obs.scene.grid[by * TextMapEngine.GW + bx] = 'B';
+                if (isNearPoisonGasCell(obs.scene, bx, by)) {
+                    obs.hasPowerBox = false;
+                    obs.boxRange = 9.0f;
+                } else {
+                    if (!(bx == obs.scene.selfGx && by == obs.scene.selfGy)) {
+                        obs.scene.grid[by * TextMapEngine.GW + bx] = 'B';
+                    }
+                    obs.scene.boxLos = TextMapEngine.hasLineOfSight(obs.scene, obs.scene.selfGx, obs.scene.selfGy, bx, by);
                 }
-                obs.scene.boxLos = TextMapEngine.hasLineOfSight(obs.scene, obs.scene.selfGx, obs.scene.selfGy, bx, by);
+            }
+            if (obs.hasPowerCube) {
+                int cx = obs.scene.nxToGx(obs.cubeX);
+                int cy = obs.scene.nyToGy(obs.cubeY);
+                // Never suicide into Showdown poison gas ('X') to pick up a dropped green cube!
+                if (isNearPoisonGasCell(obs.scene, cx, cy)) {
+                    obs.hasPowerCube = false;
+                    obs.cubeRange = 9.0f;
+                }
             }
             if (obs.hasEnemy) {
                 int ex = obs.scene.nxToGx(obs.enemyX);
@@ -1025,20 +1039,20 @@ public final class ShellyVision {
             }
         }
 
-        // 2. Dense ring scan around Shelly's feet (tolerating 50% semi-transparent bushes when hidden inside!)
+        // 2. Dense ring scan tightly around player's feet (tolerating 50% semi-transparent bushes when hidden inside!)
         int ringHits = 0;
         int ringTotal = 0;
-        int x0 = clampInt((int) ((obs.selfX - 0.082f) * width), 0, width - 1);
-        int x1 = clampInt((int) ((obs.selfX + 0.082f) * width), 0, width - 1);
-        int y0 = clampInt((int) ((obs.selfY - 0.060f) * height), 0, height - 1);
-        int y1 = clampInt((int) ((obs.selfY + 0.075f) * height), 0, height - 1);
+        int x0 = clampInt((int) ((obs.selfX - 0.066f) * width), 0, width - 1);
+        int x1 = clampInt((int) ((obs.selfX + 0.066f) * width), 0, width - 1);
+        int y0 = clampInt((int) ((obs.selfY - 0.048f) * height), 0, height - 1);
+        int y1 = clampInt((int) ((obs.selfY + 0.056f) * height), 0, height - 1);
         for (int y = y0; y <= y1; y += 2) {
             float dy = (y / (float) height) - obs.selfY;
             int row = y * width;
             for (int x = x0; x <= x1; x += 2) {
                 float dx = (x / (float) width) - obs.selfX;
-                // Exclude Shelly's own body & neon-green foot ring directly at center
-                if (Math.abs(dx) < 0.028f && dy > -0.045f && dy < 0.038f) continue;
+                // Exclude player's own body & neon-green foot circle directly at center (prevents false "inBush" on empty floor!)
+                if (Math.abs(dx) < 0.044f && dy > -0.042f && dy < 0.044f) continue;
                 ringTotal++;
                 int c = argb[row + x];
                 if (isBushPixel((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, true)) {
@@ -1046,7 +1060,16 @@ public final class ShellyVision {
                 }
             }
         }
-        obs.inBush = nearBushHits >= 3 || (ringTotal > 0 && (ringHits / (float) ringTotal) >= 0.34f);
+        obs.inBush = nearBushHits >= 3 || (ringTotal > 0 && (ringHits / (float) ringTotal) >= 0.42f);
+    }
+
+    private static boolean isNearPoisonGasCell(TextMapEngine.SceneText st, int gx, int gy) {
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                if (st.at(gx + dx, gy + dy) == 'X') return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isInsideOverlay(float nx, float ny, BotConfig cfg) {

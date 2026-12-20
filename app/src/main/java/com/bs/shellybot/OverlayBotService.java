@@ -462,6 +462,7 @@ public class OverlayBotService extends Service {
                 ensureCaptureSurface(realW, realH, dpi);
                 if (readLatestFrame()) {
                     pylaDetector.submitFrameAsync(frameBuffer, capW, capH, now);
+                    lastVisionFrameMs = now;
                 }
             }
             return;
@@ -481,8 +482,11 @@ public class OverlayBotService extends Service {
                 }
                 lastVisionObs = obs;
                 lastVisionFrameMs = now;
-            } else if (lastVisionObs != null && (now - lastVisionFrameMs) < 950L) {
+            } else if (lastVisionObs != null && (now - lastVisionFrameMs) < 3500L) {
                 obs = lastVisionObs;
+                if (obs.inMatch) {
+                    vision.applyPylaResult(obs, pylaDetector.getLatestFreshResult(now));
+                }
             }
         }
 
@@ -606,8 +610,12 @@ public class OverlayBotService extends Service {
                     overlayType,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                rlp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
             RadarOverlayView rv = new RadarOverlayView(this);
             try {
                 windowManager.addView(rv, rlp);

@@ -86,23 +86,38 @@ public final class PylaOnnxDetector {
     private volatile String lastError = "";
     private volatile PylaResult latestResult = null;
 
+    private static final class TileSnapshot {
+        final byte[] classIds;
+        final float[] conf;
+        final float[] meta;
+        final int tileMs;
+
+        TileSnapshot(byte[] classIds, float[] conf, float[] meta, int tileMs) {
+            this.classIds = classIds;
+            this.conf = conf;
+            this.meta = meta;
+            this.tileMs = tileMs;
+        }
+    }
+
     private final AtomicBoolean workerBusy = new AtomicBoolean(false);
+    private final AtomicBoolean tileBusy = new AtomicBoolean(false);
     private ExecutorService workerExec;
-    private long lastTileRunMs = 0L;
+    private ExecutorService tileExec;
+    private volatile long lastTileRunMs = 0L;
     private long lastElemRunMs = 0L;
-    private byte[] cachedTileClassIds = null;
-    private float[] cachedTileConf = null;
-    private final float[] cachedTileMeta = new float[5];
+    private volatile TileSnapshot latestTile = null;
     private boolean cachedHasElemModel = false;
     private boolean cachedHasBox = false;
     private float cachedBoxX, cachedBoxY, cachedBoxConf;
     private boolean cachedHasCube = false;
     private float cachedCubeX, cachedCubeY, cachedCubeConf;
 
-    // Pre-allocated input tensor buffers (reused on single worker thread -> zero GC churn!)
+    // Pre-allocated input tensor buffers (each owned by its own single-thread executor -> zero GC churn!)
     private final float[] entInputBuf = new float[3 * ENT_H * ENT_W];
     private final float[] tileInputBuf = new float[3 * TILE_H * TILE_W];
     private int[] workerFrameCopy = null;
+    private int[] tileFrameCopy = null;
 
     public boolean isReady() {
         return ready && !closed;
@@ -115,7 +130,7 @@ public final class PylaOnnxDetector {
     public PylaResult getLatestFreshResult(long nowMs) {
         PylaResult r = latestResult;
         if (r == null) return null;
-        if (nowMs - r.timestampMs > 2500L) return null;
+        if (nowMs - r.timestampMs > 4500L) return null;
         return r;
     }
 
@@ -123,6 +138,7 @@ public final class PylaOnnxDetector {
         if (ctx == null || ready || closed) return;
         final Context appCtx = ctx.getApplicationContext();
         workerExec = Executors.newSingleThreadExecutor();
+        tileExec = Executors.newSingleThreadExecutor();
         workerExec.execute(new Runnable() {
             @Override
             public void run() {
@@ -153,50 +169,94 @@ public final class PylaOnnxDetector {
             throw new IllegalStateException("PylaAI ONNX models missing");
         }
         env = OrtEnvironment.getEnvironment();
+        int cpus = Math.max(2, Runtime.getRuntime().availableProcessors());
+        int entThreads = Math.min(3, Math.max(2, cpus / 2));
+        int tileThreads = Math.min(2, Math.max(1, cpus / 4));
+
+        OrtSession.SessionOptions entOpts = createFastOptions(entThreads);
+        OrtSession.SessionOptions tileOpts = createFastOptions(tileThreads);
+        boolean hasXnn = tryEnableXnnpack(entOpts, entThreads);
+        tryEnableXnnpack(tileOpts, tileThreads);
+
+        entitySession = env.createSession(entFile.getAbsolutePath(), entOpts);
+        if (elemFile != null && elemFile.exists()) {
+            elemSession = env.createSession(elemFile.getAbsolutePath(), entOpts);
+        }
+        tileSession = env.createSession(tileFile.getAbsolutePath(), tileOpts);
+        ready = true;
+        statusText = "PylaAI ONNX (" + (hasXnn ? "XNN " : "") + entThreads + "T" + (elemSession != null ? "+Куби" : "") + ")";
+    }
+
+    private static OrtSession.SessionOptions createFastOptions(int threads) throws Exception {
         OrtSession.SessionOptions opts = new OrtSession.SessionOptions();
-        int threads = Math.min(4, Math.max(2, Runtime.getRuntime().availableProcessors() / 2));
         opts.setIntraOpNumThreads(threads);
         opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+        return opts;
+    }
 
-        entitySession = env.createSession(entFile.getAbsolutePath(), opts);
-        if (elemFile != null && elemFile.exists()) {
-            elemSession = env.createSession(elemFile.getAbsolutePath(), opts);
+    private static boolean tryEnableXnnpack(OrtSession.SessionOptions opts, int threads) {
+        try {
+            opts.addXnnpack(Collections.singletonMap("intra_op_num_threads", String.valueOf(threads)));
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
-        tileSession = env.createSession(tileFile.getAbsolutePath(), opts);
-        ready = true;
-        statusText = "PylaAI ONNX (" + threads + "T" + (elemSession != null ? "+Куби" : "") + ")";
     }
 
     public void submitFrameAsync(int[] argb, final int w, final int h, final long nowMs) {
         if (!ready || closed || workerExec == null || argb == null || w < 32 || h < 32) return;
-        if (!workerBusy.compareAndSet(false, true)) {
-            return; // drop frame instead of queuing stale lag
-        }
         int len = w * h;
-        if (workerFrameCopy == null || workerFrameCopy.length < len) {
-            workerFrameCopy = new int[len];
-        }
-        System.arraycopy(argb, 0, workerFrameCopy, 0, len);
-        final int[] frameRef = workerFrameCopy;
 
-        workerExec.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    if (!closed && ready) {
-                        boolean runTile = (cachedTileClassIds == null) || ((nowMs - lastTileRunMs) >= 420L);
-                        boolean runElem = !cachedHasElemModel || ((nowMs - lastElemRunMs) >= 200L);
-                        PylaResult res = runInferenceInternal(frameRef, w, h, nowMs, runTile, runElem);
-                        latestResult = res;
-                        lastError = "";
-                    }
-                } catch (Throwable t) {
-                    lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
-                } finally {
-                    workerBusy.set(false);
-                }
+        // 1. Fast entity + box/cube thread (NEVER waits 1s for tileDetector!)
+        if (workerBusy.compareAndSet(false, true)) {
+            if (workerFrameCopy == null || workerFrameCopy.length < len) {
+                workerFrameCopy = new int[len];
             }
-        });
+            System.arraycopy(argb, 0, workerFrameCopy, 0, len);
+            final int[] frameRef = workerFrameCopy;
+            workerExec.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (!closed && ready) {
+                            boolean runElem = !cachedHasElemModel || ((nowMs - lastElemRunMs) >= 240L);
+                            PylaResult res = runInferenceInternal(frameRef, w, h, nowMs, false, runElem);
+                            latestResult = res;
+                            lastError = "";
+                        }
+                    } catch (Throwable t) {
+                        lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
+                    } finally {
+                        workerBusy.set(false);
+                    }
+                }
+            });
+        }
+
+        // 2. Parallel terrain segmentation thread (runs tileDetector.onnx independently!)
+        if (tileExec != null && (latestTile == null || (nowMs - lastTileRunMs) >= 480L)
+                && tileBusy.compareAndSet(false, true)) {
+            if (tileFrameCopy == null || tileFrameCopy.length < len) {
+                tileFrameCopy = new int[len];
+            }
+            System.arraycopy(argb, 0, tileFrameCopy, 0, len);
+            final int[] tFrameRef = tileFrameCopy;
+            tileExec.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (!closed && ready) {
+                            latestTile = runTileSegmentationInternal(tFrameRef, w, h);
+                            lastTileRunMs = nowMs;
+                        }
+                    } catch (Throwable t) {
+                        lastError = "Tile:" + t.getClass().getSimpleName();
+                    } finally {
+                        tileBusy.set(false);
+                    }
+                }
+            });
+        }
     }
 
     public PylaResult inferSync(int[] argb, int w, int h, long nowMs) throws Exception {
@@ -210,6 +270,10 @@ public final class PylaOnnxDetector {
         if (workerExec != null) {
             try { workerExec.shutdownNow(); } catch (Throwable ignored) {}
             workerExec = null;
+        }
+        if (tileExec != null) {
+            try { tileExec.shutdownNow(); } catch (Throwable ignored) {}
+            tileExec = null;
         }
         try { if (entitySession != null) entitySession.close(); } catch (Throwable ignored) {}
         try { if (elemSession != null) elemSession.close(); } catch (Throwable ignored) {}
@@ -274,43 +338,48 @@ public final class PylaOnnxDetector {
             eIn.close();
         }
 
-        // 2. Semantic Terrain Segmentation Model (tileDetector.onnx: [1, 480, 832] uint8 class_ids)
+        // 2. Semantic Terrain Segmentation (either sync for tests, or read latest snapshot from async tileExec!)
         if (runTile) {
-            long tt0 = System.nanoTime();
-            letterboxArgb(argb, w, h, TILE_W, TILE_H, tileInputBuf, cachedTileMeta);
-            OnnxTensor tIn = OnnxTensor.createTensor(env, FloatBuffer.wrap(tileInputBuf), new long[]{1, 3, TILE_H, TILE_W});
-            OrtSession.Result tOut = null;
-            try {
-                tOut = tileSession.run(Collections.singletonMap("images", tIn));
-                byte[][][] cids = (byte[][][]) tOut.get("class_ids").get().getValue();
-                float[][][] confs = tOut.get("confidence").isPresent()
-                        ? (float[][][]) tOut.get("confidence").get().getValue() : null;
-                if (cachedTileClassIds == null || cachedTileClassIds.length != TILE_H * TILE_W) {
-                    cachedTileClassIds = new byte[TILE_H * TILE_W];
-                }
-                if (confs != null && (cachedTileConf == null || cachedTileConf.length != TILE_H * TILE_W)) {
-                    cachedTileConf = new float[TILE_H * TILE_W];
-                }
-                for (int y = 0; y < TILE_H; y++) {
-                    System.arraycopy(cids[0][y], 0, cachedTileClassIds, y * TILE_W, TILE_W);
-                    if (confs != null) {
-                        System.arraycopy(confs[0][y], 0, cachedTileConf, y * TILE_W, TILE_W);
-                    }
-                }
-                lastTileRunMs = nowMs;
-            } finally {
-                if (tOut != null) tOut.close();
-                tIn.close();
-            }
-            res.tileMs = (int) ((System.nanoTime() - tt0) / 1_000_000L);
+            latestTile = runTileSegmentationInternal(argb, w, h);
+            lastTileRunMs = nowMs;
         }
-
-        if (cachedTileClassIds != null) {
-            decodeTerrainMap(cachedTileClassIds, cachedTileConf, cachedTileMeta, res);
+        TileSnapshot snap = latestTile;
+        if (snap != null) {
+            res.tileMs = snap.tileMs;
+            decodeTerrainMap(snap.classIds, snap.conf, snap.meta, res);
         }
 
         res.lastInferMs = (int) ((System.nanoTime() - t0) / 1_000_000L);
+        // Stamp completion time so long inferences never expire immediately!
+        res.timestampMs = nowMs + res.lastInferMs;
         return res;
+    }
+
+    private TileSnapshot runTileSegmentationInternal(int[] argb, int w, int h) throws Exception {
+        long tt0 = System.nanoTime();
+        float[] meta = new float[5];
+        letterboxArgb(argb, w, h, TILE_W, TILE_H, tileInputBuf, meta);
+        OnnxTensor tIn = OnnxTensor.createTensor(env, FloatBuffer.wrap(tileInputBuf), new long[]{1, 3, TILE_H, TILE_W});
+        OrtSession.Result tOut = null;
+        try {
+            tOut = tileSession.run(Collections.singletonMap("images", tIn));
+            byte[][][] cids = (byte[][][]) tOut.get("class_ids").get().getValue();
+            float[][][] confs = tOut.get("confidence").isPresent()
+                    ? (float[][][]) tOut.get("confidence").get().getValue() : null;
+            byte[] flatCids = new byte[TILE_H * TILE_W];
+            float[] flatConf = confs != null ? new float[TILE_H * TILE_W] : null;
+            for (int y = 0; y < TILE_H; y++) {
+                System.arraycopy(cids[0][y], 0, flatCids, y * TILE_W, TILE_W);
+                if (confs != null) {
+                    System.arraycopy(confs[0][y], 0, flatConf, y * TILE_W, TILE_W);
+                }
+            }
+            int ms = (int) ((System.nanoTime() - tt0) / 1_000_000L);
+            return new TileSnapshot(flatCids, flatConf, meta, ms);
+        } finally {
+            if (tOut != null) tOut.close();
+            tIn.close();
+        }
     }
 
     private static void decodeEntities(float[][] ch, float[] em, PylaResult res) {
