@@ -170,7 +170,7 @@ public final class PylaOnnxDetector {
         }
         env = OrtEnvironment.getEnvironment();
         int cpus = Math.max(2, Runtime.getRuntime().availableProcessors());
-        int entThreads = Math.min(3, Math.max(2, cpus / 2));
+        int entThreads = Math.min(4, Math.max(2, cpus / 2));
         int tileThreads = Math.min(2, Math.max(1, cpus / 4));
 
         OrtSession.SessionOptions entOpts = createFastOptions(entThreads);

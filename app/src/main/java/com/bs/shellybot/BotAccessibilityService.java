@@ -3,6 +3,7 @@ package com.bs.shellybot;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.graphics.Path;
+import android.os.Build;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityEvent;
 
@@ -14,6 +15,9 @@ public class BotAccessibilityService extends AccessibilityService {
     private volatile boolean gestureInFlight = false;
     private volatile long gestureStartMs = 0L;
     private volatile boolean lastGestureWasSpamTap = false;
+    private GestureDescription.StrokeDescription activeMoveStroke = null;
+    private float heldMoveX = 0f;
+    private float heldMoveY = 0f;
 
     public static BotAccessibilityService getInstance() {
         return instance;
@@ -79,9 +83,24 @@ public class BotAccessibilityService extends AccessibilityService {
 
     public void resetStrokeState() {
         gestureInFlight = false;
+        activeMoveStroke = null;
     }
 
     public void releaseMovementIfHeld() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activeMoveStroke != null && !gestureInFlight) {
+            try {
+                Path p = new Path();
+                p.moveTo(heldMoveX, heldMoveY);
+                p.lineTo(heldMoveX + 0.5f, heldMoveY + 0.5f);
+                GestureDescription.Builder b = new GestureDescription.Builder();
+                b.addStroke(activeMoveStroke.continueStroke(p, 0L, 24L, false));
+                activeMoveStroke = null;
+                sendGesture(b.build(), SystemClock.uptimeMillis(), false);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        activeMoveStroke = null;
         gestureInFlight = false;
     }
 
@@ -89,8 +108,9 @@ public class BotAccessibilityService extends AccessibilityService {
         if (!gestureInFlight) {
             return false;
         }
-        if (now - gestureStartMs >= 720L) {
+        if (now - gestureStartMs >= 320L) {
             gestureInFlight = false;
+            activeMoveStroke = null;
             return false;
         }
         return true;
@@ -98,6 +118,7 @@ public class BotAccessibilityService extends AccessibilityService {
 
     public void applyDecision(ShellyBrain.Decision d, int screenW, int screenH, BotConfig cfg) {
         if (d == null || !d.active || screenW < 100 || screenH < 100) {
+            releaseMovementIfHeld();
             return;
         }
 
@@ -110,33 +131,38 @@ public class BotAccessibilityService extends AccessibilityService {
         int h = Math.min(screenW, screenH);
 
         if (d.tapPlayAgain) {
+            if (activeMoveStroke != null) {
+                releaseMovementIfHeld();
+                return;
+            }
             dispatchUiButtonTap(d.playAgainX * w, d.playAgainY * h, w, h);
-            return;
-        }
-
-        // Clean rapid single auto-tap when standing point-blank on a Power Cube box;
-        // completion callback immediately schedules the next tap (~210ms cadence matching Shelly's max fire rate)
-        if (d.spamAttack && !d.fireSuper && !d.tapGadget && !d.tapHyper && Math.hypot(d.moveX, d.moveY) <= 0.08f) {
-            float ax = clamp(cfg.attackX * w, 24f, w - 24f);
-            float ay = clamp(cfg.attackY * h, 24f, h - 24f);
-            GestureDescription.Builder sb = new GestureDescription.Builder();
-            addQuickTapStroke(sb, ax, ay, w, h, 0L);
-            sendGesture(sb.build(), now, true);
             return;
         }
 
         boolean wantMove = Math.hypot(d.moveX, d.moveY) > 0.08f;
         boolean wantRightAction = d.tapHyper || d.tapGadget || d.fireSuper || d.fireAttack;
+
+        // Clean rapid single auto-tap when standing point-blank on a Power Cube box
+        if (d.spamAttack && !d.fireSuper && !d.tapGadget && !d.tapHyper && !wantMove) {
+            GestureDescription.Builder sb = new GestureDescription.Builder();
+            appendMoveReleaseIfHeld(sb);
+            float ax = clamp(cfg.attackX * w, 24f, w - 24f);
+            float ay = clamp(cfg.attackY * h, 24f, h - 24f);
+            addQuickTapStroke(sb, ax, ay, w, h, 0L);
+            sendGesture(sb.build(), now, true);
+            return;
+        }
+
         if (!wantMove && !wantRightAction) {
+            releaseMovementIfHeld();
             return;
         }
 
         GestureDescription.Builder builder = new GestureDescription.Builder();
 
-        // Tiny 75ms micro-nudge inside bush to reset AFK timer without stepping out;
-        // 210ms snappy hold in point-blank combat; 270ms agile hold; 460ms steady roam
-        long moveDur = d.afkMicroNudge ? 75L : (d.closeCombatMove ? 210L : (d.longHoldMove ? 460L : 270L));
-        int rimLoops = d.afkMicroNudge ? 2 : (d.closeCombatMove ? 10 : (d.longHoldMove ? 20 : 12));
+        // Reactive 85-105ms continuous segments (willContinue=true on Android 8+):
+        // left thumb stays glued to joystick for zero-stutter movement + 4x faster turns, dodges & instant attacks!
+        long moveDur = d.afkMicroNudge ? 65L : (wantRightAction ? 105L : (d.closeCombatMove ? 85L : 100L));
 
         if (wantMove) {
             float cx = clamp(cfg.moveX * w, 24f, w - 24f);
@@ -145,23 +171,41 @@ public class BotAccessibilityService extends AccessibilityService {
             float tx = clamp(cx + d.moveX * rad, 18f, w - 18f);
             float ty = clamp(cy + d.moveY * rad, 18f, h - 18f);
 
-            float px = -d.moveY * 4.5f;
-            float py = d.moveX * 4.5f;
-
-            Path mp = new Path();
-            mp.moveTo(cx, cy);
-            mp.lineTo(tx, ty);
-            for (int i = 0; i < rimLoops; i++) {
-                float sign = (i % 2 == 0) ? 1f : -1f;
-                mp.lineTo(clamp(tx + px * sign, 16f, w - 16f), clamp(ty + py * sign, 16f, h - 16f));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !d.afkMicroNudge) {
+                Path mp = new Path();
+                if (activeMoveStroke != null) {
+                    mp.moveTo(heldMoveX, heldMoveY);
+                    if (Math.hypot(tx - heldMoveX, ty - heldMoveY) < 2.0f) {
+                        mp.lineTo(clamp(tx + 1.5f, 16f, w - 16f), clamp(ty + 1.5f, 16f, h - 16f));
+                        mp.lineTo(tx, ty);
+                    } else {
+                        mp.lineTo(tx, ty);
+                    }
+                    activeMoveStroke = activeMoveStroke.continueStroke(mp, 0L, moveDur, true);
+                } else {
+                    mp.moveTo(cx, cy);
+                    mp.lineTo(tx, ty);
+                    activeMoveStroke = new GestureDescription.StrokeDescription(mp, 0L, moveDur, true);
+                }
+                heldMoveX = tx;
+                heldMoveY = ty;
+                builder.addStroke(activeMoveStroke);
+            } else {
+                appendMoveReleaseIfHeld(builder);
+                Path mp = new Path();
+                mp.moveTo(cx, cy);
+                mp.lineTo(tx, ty);
+                mp.lineTo(clamp(tx + 2f, 16f, w - 16f), clamp(ty + 2f, 16f, h - 16f));
+                builder.addStroke(new GestureDescription.StrokeDescription(mp, 0L, moveDur));
             }
-            builder.addStroke(new GestureDescription.StrokeDescription(mp, 0L, moveDur));
+        } else {
+            appendMoveReleaseIfHeld(builder);
         }
 
         if (d.tapHyper) {
-            addQuickTapStroke(builder, d.hyperX * w, d.hyperY * h, w, h, wantMove ? 20L : 0L);
+            addQuickTapStroke(builder, d.hyperX * w, d.hyperY * h, w, h, wantMove ? 12L : 0L);
         } else if (d.tapGadget) {
-            addQuickTapStroke(builder, d.gadgetX * w, d.gadgetY * h, w, h, wantMove ? 20L : 0L);
+            addQuickTapStroke(builder, d.gadgetX * w, d.gadgetY * h, w, h, wantMove ? 12L : 0L);
         } else if (d.fireSuper || d.fireAttack) {
             float ax = clamp((d.fireSuper ? d.superX : cfg.attackX) * w, 24f, w - 24f);
             float ay = clamp((d.fireSuper ? d.superY : cfg.attackY) * h, 24f, h - 24f);
@@ -169,22 +213,32 @@ public class BotAccessibilityService extends AccessibilityService {
 
             Path fp = new Path();
             fp.moveTo(ax, ay);
-            long fireStart = wantMove ? 20L : 0L;
+            long fireStart = wantMove ? 12L : 0L;
             long fireDur;
             if (d.autoTapAim) {
                 fp.lineTo(ax + 3f, ay + 3f);
-                fireDur = 65L;
+                fireDur = 55L;
             } else {
                 float fx = clamp(ax + d.aimDx * arad, 18f, w - 18f);
                 float fy = clamp(ay + d.aimDy * arad, 18f, h - 18f);
                 fp.lineTo(fx, fy);
                 fp.lineTo(clamp(fx + d.aimDx * 4f, 16f, w - 16f), clamp(fy + d.aimDy * 4f, 16f, h - 16f));
-                fireDur = 95L;
+                fireDur = 85L;
             }
             builder.addStroke(new GestureDescription.StrokeDescription(fp, fireStart, fireDur));
         }
 
         sendGesture(builder.build(), now, false);
+    }
+
+    private void appendMoveReleaseIfHeld(GestureDescription.Builder builder) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activeMoveStroke != null) {
+            Path p = new Path();
+            p.moveTo(heldMoveX, heldMoveY);
+            p.lineTo(heldMoveX + 0.5f, heldMoveY + 0.5f);
+            builder.addStroke(activeMoveStroke.continueStroke(p, 0L, 24L, false));
+            activeMoveStroke = null;
+        }
     }
 
     private void addQuickTapStroke(GestureDescription.Builder builder,
@@ -223,14 +277,17 @@ public class BotAccessibilityService extends AccessibilityService {
                 @Override
                 public void onCancelled(GestureDescription gestureDescription) {
                     gestureInFlight = false;
+                    activeMoveStroke = null;
                     OverlayBotService.notifyGestureCompleted(false);
                 }
             }, null);
             if (!accepted) {
                 gestureInFlight = false;
+                activeMoveStroke = null;
             }
         } catch (Throwable t) {
             gestureInFlight = false;
+            activeMoveStroke = null;
         }
     }
 

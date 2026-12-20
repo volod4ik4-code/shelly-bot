@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v5.3 XNNPACK + ASYNC TILE + GAS-CUBE + CUTOUT SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v5.5 60Hz CONTINUOUS JOYSTICK + XNNPACK SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {

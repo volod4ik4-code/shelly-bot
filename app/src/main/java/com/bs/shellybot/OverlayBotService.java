@@ -53,7 +53,7 @@ public class OverlayBotService extends Service {
     private static final String CHANNEL_ID = "shelly_bot_bg";
     private static final int NOTIF_ID = 101;
     private static final int FGS_TYPE_SPECIAL_USE = 1 << 30;
-    private static final long TICK_MS = 70L;
+    private static final long TICK_MS = 16L; // 60 Hz continuous vision, radar & decision loop
 
     private static volatile OverlayBotService instance;
 
@@ -87,7 +87,11 @@ public class OverlayBotService extends Service {
     private int smallCapW = 0;
     private int smallCapH = 0;
     private ShellyVision.Observation lastVisionObs = null;
+    private ShellyBrain.Decision lastDecision = null;
     private long lastVisionFrameMs = 0L;
+    private long hzWindowStartMs = 0L;
+    private int hzTickCount = 0;
+    private int measuredLoopHz = 60;
 
     private final ShellyVision vision = new ShellyVision();
     private final PylaOnnxDetector pylaDetector = new PylaOnnxDetector();
@@ -144,7 +148,7 @@ public class OverlayBotService extends Service {
     public static void notifyGestureCompleted(final boolean wasSpamTap) {
         final OverlayBotService svc = instance;
         if (svc == null || !svc.loopRunning) return;
-        final long delay = wasSpamTap ? 145L : 15L;
+        final long delay = wasSpamTap ? 135L : 1L;
         svc.mainHandler.post(new Runnable() {
             @Override
             public void run() {
@@ -451,25 +455,22 @@ public class OverlayBotService extends Service {
         }
 
         long now = SystemClock.uptimeMillis();
+        if (hzWindowStartMs == 0L) hzWindowStartMs = now;
+        hzTickCount++;
+        if (now - hzWindowStartMs >= 1000L) {
+            measuredLoopHz = (int) Math.min(60, Math.round(hzTickCount * 1000.0 / Math.max(1L, now - hzWindowStartMs)));
+            hzWindowStartMs = now;
+            hzTickCount = 0;
+        }
+
         int[] size = getTrueDisplaySizeAndDpi();
         int realW = size[0];
         int realH = size[1];
         int dpi = size[2];
 
-        // Keep feeding PylaAI ONNX worker on background thread even while gesture is in flight for zero-latency updates!
-        if (cfg.botEnabled && acc != null && acc.isBusy(now)) {
-            if (mediaProjection != null && pylaDetector.isReady()) {
-                ensureCaptureSurface(realW, realH, dpi);
-                if (readLatestFrame()) {
-                    pylaDetector.submitFrameAsync(frameBuffer, capW, capH, now);
-                    lastVisionFrameMs = now;
-                }
-            }
-            return;
-        }
-
         updateOverlayBounds(cfg, realW, realH);
 
+        // 60 Hz continuous vision & radar: ALWAYS grab frames & feed PylaAI even while joystick gesture is held!
         ShellyVision.Observation obs = null;
         if (mediaProjection != null) {
             ensureCaptureSurface(realW, realH, dpi);
@@ -496,25 +497,37 @@ public class OverlayBotService extends Service {
             obs.inMatch = true;
         }
 
+        String hudStatus = pylaDetector.getStatusText() + " | " + measuredLoopHz + " Гц";
+
+        // While 85-105ms continuous joystick segment is in flight, repaint radar at 60 Hz without burning brain cooldowns!
+        if (cfg.botEnabled && acc != null && acc.isBusy(now)) {
+            if (radarView != null) {
+                radarView.updateTelemetry(obs, lastDecision, hudStatus, true, realW, realH);
+            }
+            return;
+        }
+
         float aspect = Math.max(realW, realH) / (float) Math.max(1, Math.min(realW, realH));
         if (!cfg.botEnabled) {
             // Passive radar mode: temporarily preview what brain & A* see without touching joysticks!
             cfg.botEnabled = true;
             ShellyBrain.Decision preview = brain.decide(obs, cfg, aspect, now);
             cfg.botEnabled = false;
+            lastDecision = preview;
             cfg.liveStatus = "Готова (Радар)";
             if (radarView != null) {
-                radarView.updateTelemetry(obs, preview, pylaDetector.getStatusText(), false, realW, realH);
+                radarView.updateTelemetry(obs, preview, hudStatus, false, realW, realH);
             }
             refreshUiLabels();
             return;
         }
 
         ShellyBrain.Decision decision = brain.decide(obs, cfg, aspect, now);
+        lastDecision = decision;
         cfg.liveStatus = decision.status;
 
         if (radarView != null) {
-            radarView.updateTelemetry(obs, decision, pylaDetector.getStatusText(), true, realW, realH);
+            radarView.updateTelemetry(obs, decision, hudStatus, true, realW, realH);
         }
 
         acc.applyDecision(decision, realW, realH, cfg);

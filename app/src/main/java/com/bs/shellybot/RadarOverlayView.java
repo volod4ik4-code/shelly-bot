@@ -358,7 +358,7 @@ public final class RadarOverlayView extends View {
                                     int wallCells, int bushCells, int waterCells, int gasCells) {
         boolean showAscii = cfg.showAsciiMap && o.scene != null && o.scene.calibrated;
         String aiLine = o.pylaAiActive
-                ? ("🧠 PylaAI ONNX (" + o.pylaInferMs + "мс: e=" + o.pylaEntMs + " k=" + o.pylaElemMs + " t=" + o.pylaTileMs + ")")
+                ? ("🧠 " + pylaStatus + " (" + o.pylaInferMs + "мс: e=" + o.pylaEntMs + " k=" + o.pylaElemMs + " t=" + o.pylaTileMs + ")")
                 : ("🧠 ЗІР: Колірний A* (" + (pylaStatus.isEmpty() ? "fallback" : pylaStatus) + ")");
 
         String modeTag = botActive ? "▶ ГРАЄ" : "⏸ ОГЛЯД";
