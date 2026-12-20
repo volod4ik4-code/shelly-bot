@@ -802,6 +802,29 @@ public final class ShellySelfCheck {
             ShellyBrain.Decision dhHealed = healBrain.decide(lowHpOuter, healCfg, 2.22f, 1700L);
             assertTrue(dhHealed.fireAttack, "After HP recovers (>=75%), must resume shooting in 2nd ring!");
 
+            // Critical low HP (<30%): NEVER shoot (even point-blank with Super/Hyper/Gadget ready) and retreat AWAY from enemy!
+            for (BotConfig.Mode critMode : new BotConfig.Mode[]{BotConfig.Mode.PYLA_AI, BotConfig.Mode.RUSH, BotConfig.Mode.BALANCED}) {
+                BotConfig critCfg = new BotConfig();
+                critCfg.botEnabled = true;
+                critCfg.mode = critMode;
+                ShellyVision.Observation critObs = new ShellyVision.Observation();
+                critObs.inMatch = true;
+                critObs.hasEnemy = true;
+                critObs.ammoCount = 3;
+                critObs.superReady = true;
+                critObs.hyperReady = true;
+                critObs.gadgetReady = true;
+                critObs.selfHp = 0.25f; // <30% HP!
+                critObs.enemyDx = 0.245f * 0.30f; // enemy to the RIGHT, point-blank
+                critObs.enemyDy = 0f;
+                critObs.enemyRange = 0.30f;
+                ShellyBrain.Decision dCrit = new ShellyBrain().decide(critObs, critCfg, 2.22f, 2000L);
+                assertTrue(!dCrit.fireAttack && !dCrit.fireSuper && !dCrit.tapHyper && !dCrit.tapGadget,
+                        "Below 30% HP in " + critMode + " must NOT fire attack/super/hyper/gadget at all!");
+                assertTrue(dCrit.moveX < -0.50f,
+                        "Below 30% HP in " + critMode + " must retreat AWAY from enemy on right! moveX=" + dCrit.moveX);
+            }
+
             // 4. Dropped green Power Cube pickup: Shelly walks straight to cube without wasting ammo!
             ShellyVision.Observation cubeObs = new ShellyVision.Observation();
             cubeObs.inMatch = true;

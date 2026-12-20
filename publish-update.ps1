@@ -64,14 +64,10 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     [System.IO.File]::WriteAllText($manifestPath, $manifestXml, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-# 5. Build, test, and sign lightweight ABI-split APKs (arm64-v8a + x86_64, no ONNX models bundled)
+# 5. Build, test, and sign lightweight arm64-v8a APK (~6.4 MB, ONNX models cached in pyla-models-v1)
 Write-Output "=== Збірка ShellyBot-arm64.apk (arm64-v8a, v$Version, code $curCode) ==="
 & powershell -ExecutionPolicy Bypass -File "$projectRoot\build-apk.ps1" -Abi "arm64-v8a" -OutApk "$projectRoot\ShellyBot-arm64.apk"
 if ($LASTEXITCODE -ne 0) { throw "Помилка збірки arm64 APK." }
-
-Write-Output "=== Збірка ShellyBot-x86_64.apk (LDPlayer/x86_64, v$Version, code $curCode) ==="
-& powershell -ExecutionPolicy Bypass -File "$projectRoot\build-apk.ps1" -Abi "x86_64" -OutApk "$projectRoot\ShellyBot-x86_64.apk" -SkipTests
-if ($LASTEXITCODE -ne 0) { throw "Помилка збірки x86_64 APK." }
 
 # 6. Ensure Git repo + remote GitHub repo exist and push code
 if (-not (Test-Path "$projectRoot\.git")) {
@@ -134,10 +130,10 @@ $ErrorActionPreference = $prevEap
 
 if ($relExists) {
     Write-Output "=== Оновлення APK у релізі $tag ==="
-    & $gh release upload $tag "$projectRoot\ShellyBot-arm64.apk" "$projectRoot\ShellyBot-x86_64.apk" --repo $repoSlug --clobber
+    & $gh release upload $tag "$projectRoot\ShellyBot-arm64.apk" --repo $repoSlug --clobber
 } else {
     Write-Output "=== Публікація нового GitHub Release $tag ==="
-    & $gh release create $tag "$projectRoot\ShellyBot-arm64.apk" "$projectRoot\ShellyBot-x86_64.apk" --repo $repoSlug --title "Shelly Bot $tag" --notes $Notes
+    & $gh release create $tag "$projectRoot\ShellyBot-arm64.apk" --repo $repoSlug --title "Shelly Bot $tag" --notes $Notes
 }
 if ($LASTEXITCODE -ne 0) { throw "Не вдалося опублікувати GitHub Release." }
 

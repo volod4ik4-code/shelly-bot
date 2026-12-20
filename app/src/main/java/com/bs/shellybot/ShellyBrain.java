@@ -160,6 +160,8 @@ public final class ShellyBrain {
         prevSelfY = obs.selfY;
 
         // Low-HP passive healing discipline (<50% HP -> hold fire in outer 2nd ring >45% until HP recovers to >=75%!)
+        // Critical low-HP (<30% HP): complete ceasefire + retreat away from all enemies so passive regen kicks in!
+        boolean criticalLowHp = obs.selfHp < 0.30f;
         if (obs.selfHp < 0.50f) {
             lowHpHealHold = true;
         } else if (obs.selfHp >= 0.75f) {
@@ -246,7 +248,20 @@ public final class ShellyBrain {
         float my;
         String stateLabel;
 
-        if (obs.hasThreat && !spammingCloseBox && !sittingInBush) {
+        if (criticalLowHp && obs.hasEnemy) {
+            float rx = -obs.enemyDx * aspect;
+            float ry = -obs.enemyDy;
+            if (obs.scene != null && obs.scene.calibrated && pickFirstUnblockedPylaMove(obs.scene, rx, ry, d)) {
+                mx = d.moveX;
+                my = d.moveY;
+            } else {
+                setRetreatVector(obs, aspect, d);
+                mx = d.moveX;
+                my = d.moveY;
+            }
+            d.longHoldMove = true;
+            stateLabel = "🏃 Відхід (<30% ХП, не стріляю)";
+        } else if (obs.hasThreat && !spammingCloseBox && !sittingInBush) {
             float tpx = obs.threatDx * aspect;
             float tpy = obs.threatDy;
             if (nowMs > dodgeLockUntilMs) {
@@ -381,11 +396,13 @@ public final class ShellyBrain {
             commandedMoveLastTick = false;
         }
 
-        d.closeCombatMove = d.closeCombatMove || (obs.hasEnemy && obs.enemyRange <= 0.55f);
-        if (cfg.mode == BotConfig.Mode.PYLA_AI) {
-            evaluatePylaAiFire(obs, cfg, aspect, spammingCloseBox, nowMs, d);
-        } else {
-            evaluateShellyDamageCurveFire(obs, cfg, aspect, hyperActive, gadgetActive, spammingCloseBox, nowMs, d);
+        d.closeCombatMove = d.closeCombatMove || (!criticalLowHp && obs.hasEnemy && obs.enemyRange <= 0.55f);
+        if (!criticalLowHp) {
+            if (cfg.mode == BotConfig.Mode.PYLA_AI) {
+                evaluatePylaAiFire(obs, cfg, aspect, spammingCloseBox, nowMs, d);
+            } else {
+                evaluateShellyDamageCurveFire(obs, cfg, aspect, hyperActive, gadgetActive, spammingCloseBox, nowMs, d);
+            }
         }
 
         if (d.tapHyper) {
@@ -922,6 +939,8 @@ public final class ShellyBrain {
                                                boolean hyperActive, boolean gadgetActive,
                                                boolean spammingCloseBox, long nowMs, Decision d) {
         // Low-HP passive healing discipline (<50% HP -> hold fire in outer 2nd ring >45% until HP recovers to >=75%!)
+        // Critical low-HP (<30% HP): complete ceasefire + retreat away from all enemies so passive regen kicks in!
+        boolean criticalLowHp = obs.selfHp < 0.30f;
         if (obs.selfHp < 0.50f) {
             lowHpHealHold = true;
         } else if (obs.selfHp >= 0.75f) {
