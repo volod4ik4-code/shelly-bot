@@ -413,8 +413,8 @@ public final class ShellyVision {
                 boolean excluded = (nx < 0.24f && ny > 0.58f)
                         || (nx > 0.61f && ny > 0.56f)
                         || isInsideOverlay(nx, ny, cfg)
-                        || (bestSelfFound && Math.abs(nx - barCenterX) < 0.024f
-                        && ny >= barCenterY && ny <= barCenterY + 0.105f);
+                        || (bestSelfFound && Math.abs(nx - barCenterX) < 0.026f
+                        && ny >= barCenterY - 0.045f && ny <= barCenterY + 0.105f);
                 boolean isCrimsonHp = !excluded && isCrimsonHpPixel(argb[y * width + x]);
                 if (isCrimsonHp) {
                     if (run == 0) runStartX = x;
@@ -539,12 +539,14 @@ public final class ShellyVision {
 
         boolean isBlackLoading = sampleTotal > 0 && (darkCount / (float) sampleTotal) > 0.65f;
         boolean isBlueResultsBg = sampleTotal > 0 && (blueBgCount / (float) sampleTotal) > 0.42f;
-        obs.inMatchmaking = !obs.hasCombatHud && !isBlackLoading && detectMatchmakingCancelButton(argb, width, height);
-        if (!obs.inMatchmaking) {
+        boolean isSplashLoading = !obs.hasCombatHud && !isBlackLoading && detectLoadingSplashBar(argb, width, height);
+        obs.inMatchmaking = !obs.hasCombatHud && !isBlackLoading && !isSplashLoading
+                && detectMatchmakingCancelButton(argb, width, height);
+        if (!obs.inMatchmaking && !isSplashLoading) {
             detectPlayAgainButton(argb, width, height, !obs.hasCombatHud || isBlueResultsBg, obs);
         }
 
-        if (obs.hasLobbyPlayBtn || obs.inMatchmaking || isBlackLoading) {
+        if (obs.hasLobbyPlayBtn || obs.inMatchmaking || isBlackLoading || isSplashLoading) {
             liveHudStreak = 0;
             noHudStreak = 0;
             wasInLiveMatch = false;
@@ -558,8 +560,8 @@ public final class ShellyVision {
             noHudStreak++;
         }
 
-        // Only look for Showdown "Вийти"/"Выйти" when dead / on post-match results screen (never during Matchmaking!)
-        if (!obs.hasLobbyPlayBtn && !obs.inMatchmaking && (!obs.hasCombatHud || isBlueResultsBg) && !isBlackLoading) {
+        // Only look for Showdown "Вийти"/"Выйти" when dead / on post-match results screen (never during Matchmaking or Loading!)
+        if (!obs.hasLobbyPlayBtn && !obs.inMatchmaking && !isSplashLoading && (!obs.hasCombatHud || isBlueResultsBg) && !isBlackLoading) {
             if (!bestSelfFound || isBlueResultsBg) {
                 detectShowdownBlueExitButton(argb, width, height, obs);
             }
@@ -574,7 +576,9 @@ public final class ShellyVision {
             }
         }
         boolean hasVisibleScreen = sampleTotal > 0 && (arenaToneCount / (float) sampleTotal) > 0.20f;
-        obs.inMatch = !isBlackLoading && !obs.inMatchmaking && !obs.hasLobbyPlayBtn && !obs.hasExitBtn && hasVisibleScreen;
+        boolean combatActive = obs.hasCombatHud || (wasInLiveMatch && noHudStreak < 4);
+        obs.inMatch = !isBlackLoading && !isSplashLoading && !obs.inMatchmaking && !obs.hasLobbyPlayBtn
+                && !obs.hasExitBtn && hasVisibleScreen && combatActive;
 
         if (obs.inMatch) {
             obs.scene = textMapEngine.build(argb, width, height, obs, cfg);
@@ -637,16 +641,22 @@ public final class ShellyVision {
         }
 
         // Hybrid zero-lag enemy fusion:
-        // Keep <1ms live crimson-HP enemy if PylaAI is slower (>260ms) or missed a closer real enemy right in front of us!
+        // Keep <1ms live crimson-HP enemy if PylaAI is slower (>260ms) or missed a closer real enemy right in front of us,
+        // while rejecting self-overlapping crimson HP/rage bars (e.g. low-HP Ash rage bar) when PylaAI sees no melee enemy!
         boolean liveHasEnemy = obs.hasEnemy;
         float liveEx = obs.enemyX;
         float liveEy = obs.enemyY;
         float liveRange = liveHasEnemy ? computeShellyRange(liveEx - obs.selfX, liveEy - obs.selfY) : 9.0f;
+        float pylaRange = pyla.hasEnemy
+                ? computeShellyRange(pyla.enemyX - obs.selfX, pyla.enemyY - obs.selfY) : 9.0f;
+        if (liveHasEnemy && Math.abs(liveEx - obs.selfX) < 0.036f && Math.abs(liveEy - obs.selfY) < 0.055f
+                && (!pyla.hasEnemy || pylaRange > 0.35f)) {
+            liveHasEnemy = false;
+            liveRange = 9.0f;
+        }
 
         boolean usePylaEnemy = pyla.hasEnemy;
         if (liveHasEnemy && liveRange <= 1.25f) {
-            float pylaRange = pyla.hasEnemy
-                    ? computeShellyRange(pyla.enemyX - obs.selfX, pyla.enemyY - obs.selfY) : 9.0f;
             boolean pylaLooksLagging = pyla.lastInferMs > 260 && pyla.hasEnemy
                     && Math.hypot(liveEx - pyla.enemyX, liveEy - pyla.enemyY) > 0.12f;
             if (!pyla.hasEnemy || liveRange < pylaRange - 0.16f || pylaLooksLagging) {
@@ -720,6 +730,8 @@ public final class ShellyVision {
                 obs.scene = new TextMapEngine.SceneText();
             }
             System.arraycopy(pyla.grid, 0, obs.scene.grid, 0, obs.scene.grid.length);
+            // Fuse <1ms live pastel-mint poison gas clouds into neural grid so holes in tileDetector or Hypercharge flashes never erase gas!
+            fuseLivePoisonGasIntoGrid(lastAnalyzedArgb, lastAnalyzedW, lastAnalyzedH, obs);
             obs.scene.calibrated = true;
             obs.scene.selfGx = obs.scene.nxToGx(obs.selfX);
             obs.scene.selfGy = obs.scene.nyToGy(obs.selfY);
@@ -771,13 +783,92 @@ public final class ShellyVision {
                 obs.hasBush = false;
                 obs.bushRange = 9.0f;
             }
-            obs.inPoisonGas = pyla.inPoisonGas;
-            obs.hazardPushX = pyla.gasPushX;
-            obs.hazardPushY = pyla.gasPushY;
+            // Recompute gas escape vector from fused neural + live 'X' grid (covers both tileDetector and instant pastel clouds!)
+            recomputeFusedGasPush(obs);
             // Water/walls are now handled directly by A* on PylaAI's neural '#' and '~' grid
             obs.waterPushX = 0f;
             obs.waterPushY = 0f;
         }
+    }
+
+    private static void fuseLivePoisonGasIntoGrid(int[] argb, int w, int h, Observation obs) {
+        if (argb == null || w < 32 || h < 32 || obs == null || obs.scene == null) return;
+        float spanX = (TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0) / TextMapEngine.GW;
+        float spanY = (TextMapEngine.MAP_Y1 - TextMapEngine.MAP_Y0) / TextMapEngine.GH;
+        for (int gy = 0; gy < TextMapEngine.GH; gy++) {
+            float ny0 = TextMapEngine.MAP_Y0 + gy * spanY;
+            float ny1 = ny0 + spanY;
+            if (ny1 < 0.12f) continue;
+            int cy0 = clampInt((int) (ny0 * h), 0, h - 1);
+            int cy1 = clampInt((int) (ny1 * h), 0, h - 1);
+            for (int gx = 0; gx < TextMapEngine.GW; gx++) {
+                int idx = gy * TextMapEngine.GW + gx;
+                if (obs.scene.grid[idx] == 'X') continue;
+                float nx0 = TextMapEngine.MAP_X0 + gx * spanX;
+                float nx1 = nx0 + spanX;
+                // Skip right-hand combat buttons (green Gadget button can glow mint at edges!)
+                if (nx0 > 0.62f && ny0 > 0.64f) continue;
+                int cx0 = clampInt((int) (nx0 * w), 0, w - 1);
+                int cx1 = clampInt((int) (nx1 * w), 0, w - 1);
+                int mintHits = 0;
+                int acidHits = 0;
+                for (int py = cy0; py <= cy1; py++) {
+                    int row = py * w;
+                    for (int px = cx0; px <= cx1; px++) {
+                        int c = argb[row + px];
+                        int r = (c >> 16) & 0xFF;
+                        int g = (c >> 8) & 0xFF;
+                        int b = c & 0xFF;
+                        if (g > 180 && r < 78 && b > 30 && b < 120 && (g - r) > 120) {
+                            acidHits++;
+                        } else if (g >= 205 && r >= 140 && r <= 212 && b >= 115 && b <= 188
+                                && (g - r) >= 24 && (g - b) >= 32) {
+                            mintHits++;
+                        }
+                    }
+                }
+                if (acidHits < 8 && mintHits >= 13) {
+                    obs.scene.grid[idx] = 'X';
+                }
+            }
+        }
+    }
+
+    private static void recomputeFusedGasPush(Observation obs) {
+        int nearGasHits = 0;
+        float minGasRange = 9.0f;
+        float gPushX = 0f;
+        float gPushY = 0f;
+        float spanX = (TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0) / TextMapEngine.GW;
+        float spanY = (TextMapEngine.MAP_Y1 - TextMapEngine.MAP_Y0) / TextMapEngine.GH;
+        for (int gy = 0; gy < TextMapEngine.GH; gy++) {
+            float ny = TextMapEngine.MAP_Y0 + (gy + 0.5f) * spanY;
+            for (int gx = 0; gx < TextMapEngine.GW; gx++) {
+                if (obs.scene.grid[gy * TextMapEngine.GW + gx] != 'X') continue;
+                float nx = TextMapEngine.MAP_X0 + (gx + 0.5f) * spanX;
+                float dx = nx - obs.selfX;
+                float dy = ny - obs.selfY;
+                float r = computeShellyRange(dx, dy);
+                if (r < minGasRange) minGasRange = r;
+                if (r < 0.98f) {
+                    float wgt = (1.02f - r);
+                    gPushX -= (dx / Math.max(0.05f, r)) * wgt;
+                    gPushY -= (dy / Math.max(0.05f, r)) * wgt;
+                    if (r < 0.44f) nearGasHits++;
+                }
+            }
+        }
+        obs.inPoisonGas = nearGasHits >= 2;
+        float gMag = (float) Math.hypot(gPushX, gPushY);
+        float targetGasMag = obs.inPoisonGas ? 1.85f
+                : (minGasRange < 0.65f ? 0.95f : (minGasRange < 0.80f ? 0.35f : 0.14f));
+        if (gMag > 0.001f) {
+            float scale = Math.min(targetGasMag, gMag) / gMag;
+            gPushX *= scale;
+            gPushY *= scale;
+        }
+        obs.hazardPushX = gPushX;
+        obs.hazardPushY = gPushY;
     }
 
     /**
@@ -1299,13 +1390,39 @@ public final class ShellyVision {
                 && (hypWhite / (float) hypTot) >= 0.015f;
     }
 
+    private static boolean detectLoadingSplashBar(int[] argb, int w, int h) {
+        // Brawl Stars loading splash screen: horizontal orange-coral progress bar centered at [0.40..0.60, 0.90..0.96]
+        int x0 = clampInt((int) (w * 0.40f), 0, w - 1);
+        int x1 = clampInt((int) (w * 0.60f), 0, w - 1);
+        int y0 = clampInt((int) (h * 0.90f), 0, h - 1);
+        int y1 = clampInt((int) (h * 0.96f), 0, h - 1);
+        int coralHits = 0;
+        int total = 0;
+        for (int y = y0; y <= y1; y++) {
+            int row = y * w;
+            for (int x = x0; x <= x1; x += 2) {
+                total++;
+                int c = argb[row + x];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (r > 180 && g > 72 && g < 155 && b < 98 && (r - b) > 105 && (r - g) > 55) {
+                    coralHits++;
+                }
+            }
+        }
+        return total > 0 && (coralHits / (float) total) >= 0.24f;
+    }
+
     private static boolean detectMatchmakingCancelButton(int[] argb, int w, int h) {
-        // Matchmaking screen ("Найдено игроков: X из 10"): big crimson-red "Выйти" cancel button at bottom-left [0.12..0.26, 0.85..0.97]
+        // Matchmaking screen ("Найдено игроков: X из 10"):
+        // 1) Active search: big crimson-red "Выйти" cancel button at bottom-left [0.12..0.26, 0.85..0.97]
         int x0 = clampInt((int) (w * 0.12f), 0, w - 1);
         int x1 = clampInt((int) (w * 0.26f), 0, w - 1);
         int y0 = clampInt((int) (h * 0.85f), 0, h - 1);
         int y1 = clampInt((int) (h * 0.97f), 0, h - 1);
         int redHits = 0;
+        int greyHits = 0;
         int total = 0;
         for (int y = y0; y <= y1; y += 2) {
             int row = y * w;
@@ -1318,9 +1435,38 @@ public final class ShellyVision {
                 if (r > 185 && g < 72 && b < 85 && (r - g) > 120) {
                     redHits++;
                 }
+                int maxC = Math.max(r, Math.max(g, b));
+                int minC = Math.min(r, Math.min(g, b));
+                if (r > 78 && r < 148 && (maxC - minC) < 26) {
+                    greyHits++;
+                }
             }
         }
-        return total > 0 && (redHits / (float) total) >= 0.20f;
+        if (total > 0 && (redHits / (float) total) >= 0.20f) {
+            return true;
+        }
+        // 2) "10 из 10" lock-in: greyed-out bottom-left "Выйти" + solid black bottom tip strip [0.28..0.80, 0.90..0.99]
+        if (total > 0 && (greyHits / (float) total) >= 0.24f) {
+            int bx0 = clampInt((int) (w * 0.28f), 0, w - 1);
+            int bx1 = clampInt((int) (w * 0.80f), 0, w - 1);
+            int by0 = clampInt((int) (h * 0.90f), 0, h - 1);
+            int by1 = clampInt((int) (h * 0.99f), 0, h - 1);
+            int blackHits = 0;
+            int bTot = 0;
+            for (int y = by0; y <= by1; y += 2) {
+                int row = y * w;
+                for (int x = bx0; x <= bx1; x += 3) {
+                    bTot++;
+                    int c = argb[row + x];
+                    int luma = (((c >> 16) & 0xFF) * 77 + ((c >> 8) & 0xFF) * 150 + (c & 0xFF) * 29) >> 8;
+                    if (luma < 26) blackHits++;
+                }
+            }
+            if (bTot > 0 && (blackHits / (float) bTot) >= 0.52f) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void detectPlayAgainButton(int[] argb, int w, int h, boolean allowBottomCenter, Observation obs) {
@@ -1514,19 +1660,37 @@ public final class ShellyVision {
         long sumX = 0;
         long sumY = 0;
         int hits = 0;
+        int auxA = 0;
+        int auxB = 0;
+        int darkCore = 0;
         for (int y = y0; y <= y1; y += 2) {
             for (int x = x0; x <= x1; x += 2) {
                 int c = argb[y * w + x];
                 int r = (c >> 16) & 0xFF;
                 int g = (c >> 8) & 0xFF;
                 int b = c & 0xFF;
+                int luma = (r * 77 + g * 150 + b * 29) >> 8;
                 boolean match = false;
                 if (kind == 1) {
-                    // Golden Yellow Super circle: R > 220, G > 165, B < 65
-                    match = r > 220 && g > 165 && b < 65 && (r - b) > 160;
+                    // Ready Golden Yellow Super circle: solid gold fill (yel>=16) or pulsing gold-white flash,
+                    // rejecting partial 75-90% charge rings (which still have dark steel-blue interior darkCore>12) & battle cards!
+                    if (r > 220 && g > 165 && b < 65 && (r - b) > 160) {
+                        match = true;
+                    }
+                    if (r > 220 && g > 195 && b < 135 && (r - b) > 95) auxA++;
+                    if (r > 175 && g > 195 && b > 205) auxB++;
+                    if (b > 75 && b < 165 && g > 55 && g < 140 && r < 85 && (b - r) > 25 && luma < 120) darkCore++;
                 } else if (kind == 2) {
-                    // Electric Purple Hypercharge circle: B > 210, R > 140, G < 82
-                    match = b > 210 && r > 140 && g < 82 && (b - g) > 135;
+                    // Ready Hypercharge: EITHER steady full electric-purple fill (>=22 hits, rejecting 40-95% thin arcs <=10)
+                    // OR pulsing bright lavender-white ready halo (auxA>=34 && auxB>=15)!
+                    if (b > 210 && r > 140 && g < 82 && (b - g) > 135) {
+                        match = true;
+                    }
+                    if (r > 160 && b > 195 && g > 85 && g < 230 && (b - g) >= 18) {
+                        auxA++;
+                        if (!match) { sumX += x; sumY += y; }
+                    }
+                    if (r > 205 && g > 185 && b > 215 && b >= g) auxB++;
                 } else if (kind == 3) {
                     // Bright Emerald Green Gadget circle (distinct from grass bush by cyan-emerald brightness)
                     match = g > 200 && r < 95 && b > 55 && b < 150 && (g - r) > 115;
@@ -1538,22 +1702,26 @@ public final class ShellyVision {
                 }
             }
         }
-        if (hits >= 5) {
-            float cx = (sumX / (float) hits) / w;
-            float cy = (sumY / (float) hits) / h;
-            if (kind == 1) {
+        if (kind == 1) {
+            boolean ready = darkCore <= 12 && (hits >= 16 || (auxA >= 8 && auxB >= 4));
+            if (ready) {
                 obs.superReady = true;
-                obs.liveSuperX = cx;
-                obs.liveSuperY = cy;
-            } else if (kind == 2) {
-                obs.hyperReady = true;
-                obs.liveHyperX = cx;
-                obs.liveHyperY = cy;
-            } else if (kind == 3) {
-                obs.gadgetReady = true;
-                obs.liveGadgetX = cx;
-                obs.liveGadgetY = cy;
+                obs.liveSuperX = hits > 0 ? ((sumX / (float) hits) / w) : ((nx0 + nx1) * 0.5f);
+                obs.liveSuperY = hits > 0 ? ((sumY / (float) hits) / h) : ((ny0 + ny1) * 0.5f);
             }
+        } else if (kind == 2) {
+            boolean steadyReady = hits >= 22;
+            boolean pulseReady = auxA >= 34 && auxB >= 15;
+            if (steadyReady || pulseReady) {
+                int denom = Math.max(1, hits + auxA);
+                obs.hyperReady = true;
+                obs.liveHyperX = (sumX / (float) denom) / w;
+                obs.liveHyperY = (sumY / (float) denom) / h;
+            }
+        } else if (kind == 3 && hits >= 5) {
+            obs.gadgetReady = true;
+            obs.liveGadgetX = (sumX / (float) hits) / w;
+            obs.liveGadgetY = (sumY / (float) hits) / h;
         }
     }
 

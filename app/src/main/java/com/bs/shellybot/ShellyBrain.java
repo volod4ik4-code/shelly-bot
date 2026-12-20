@@ -168,8 +168,12 @@ public final class ShellyBrain {
 
         boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
         boolean allowBoxFarm = cfg.mode != BotConfig.Mode.AFK;
+        // Never dive past closer enemies or at low HP under fire to grab a distant Power Cube!
+        boolean safeForCube = !obs.hasEnemy
+                || (obs.enemyRange > 0.95f && obs.cubeRange < obs.enemyRange - 0.15f)
+                || (obs.cubeRange <= 0.45f && obs.enemyRange > 0.65f && obs.selfHp >= 0.55f);
         boolean pickupCubeNow = allowBoxFarm && obs.hasPowerCube && !obs.inPoisonGas
-                && obs.cubeRange <= 2.50f && (!obs.hasEnemy || obs.enemyRange > 0.62f);
+                && obs.cubeRange <= 2.50f && safeForCube;
         if (pickupCubeNow) {
             boxStickUntilMs = 0L; // crate broke and dropped a green cube -> grab it immediately!
         }
@@ -268,7 +272,8 @@ public final class ShellyBrain {
             my = 0f;
             d.longHoldMove = false;
             stateLabel = "💥 СПАМ БАНКИ!";
-        } else if (allowBoxFarm && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 2.20f) {
+        } else if (allowBoxFarm && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas
+                && (obs.boxRange <= 1.45f || (boxClearLos && obs.boxRange <= 2.20f))) {
             stateLabel = applyPowerBoxFarmMove(obs, aspect, d);
             mx = d.moveX;
             my = d.moveY;
@@ -685,17 +690,30 @@ public final class ShellyBrain {
             }
         }
 
-        // 2. Enemy engagement: approach if > safe_range, step back if <= safe_range, choosing first unblocked axis
+        // 2. Enemy engagement: approach if > safe_range, step back if <= safe_range;
+        //    When healing (<50% HP until >=75%), keep wide safe distance (0.88) instead of walking into melee brawlers!
+        //    When a wall blocks LOS to the target, route cleanly around it via A* instead of bouncing in a wall pocket!
         if (obs.hasEnemy) {
+            float effectiveSafeRange = lowHpHealHold ? 0.88f : PYLA_SAFE_RANGE;
             float dirX = obs.enemyDx * aspect;
             float dirY = obs.enemyDy;
-            boolean approach = obs.enemyRange > PYLA_SAFE_RANGE;
+            boolean approach = obs.enemyRange > effectiveSafeRange;
             float tx = approach ? dirX : -dirX;
             float ty = approach ? dirY : -dirY;
 
+            if (approach && obs.scene != null && obs.scene.calibrated && !obs.scene.enemyLos) {
+                TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 2,
+                        obs.scene.nxToGx(obs.enemyX), obs.scene.nyToGy(obs.enemyY), aspect);
+                if (ps.found) {
+                    out.moveX = ps.dirX;
+                    out.moveY = ps.dirY;
+                    out.longHoldMove = false;
+                    return "PylaAI: A* обхід";
+                }
+            }
             if (pickFirstUnblockedPylaMove(obs.scene, tx, ty, out)) {
                 out.longHoldMove = approach && obs.enemyRange > 0.65f;
-                return approach ? "PylaAI: зближення" : "PylaAI: тримаю дист.";
+                return approach ? "PylaAI: зближення" : (lowHpHealHold ? "PylaAI: відхід (хіл)" : "PylaAI: тримаю дист.");
             }
             if (obs.scene != null && obs.scene.calibrated && approach) {
                 TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 2,
@@ -713,13 +731,13 @@ public final class ShellyBrain {
             return approach ? "PylaAI: атака" : "PylaAI: відхід";
         }
 
-        // 3. no_enemy_movement(): head to map center (0.50, 0.50); if already near center, gentle patrol offset
+        // 3. no_enemy_movement(): head to map center (0.50, 0.50) via A* around walls, or committed open-corridor patrol
         float dx = (0.50f - obs.selfX) * aspect;
         float dy = 0.50f - obs.selfY;
         if (Math.hypot(dx, dy) < 0.14f) {
             if (nowMs >= nextRoamChangeMs) {
                 roamAngle += 1.35f;
-                nextRoamChangeMs = nowMs + 1600L;
+                nextRoamChangeMs = nowMs + 2600L;
             }
             dx = (float) Math.cos(roamAngle);
             dy = (float) Math.sin(roamAngle);
@@ -728,16 +746,26 @@ public final class ShellyBrain {
             out.longHoldMove = false;
             return "PylaAI: до центру";
         }
+        if (obs.scene != null && obs.scene.calibrated) {
+            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 3,
+                    TextMapEngine.GW / 2, TextMapEngine.GH / 2, aspect);
+            if (ps.found) {
+                out.moveX = ps.dirX;
+                out.moveY = ps.dirY;
+                out.longHoldMove = false;
+                return "PylaAI: A* центр";
+            }
+        }
         setCommittedMapRoam(obs, aspect, nowMs, out);
         return "PylaAI: пошук";
     }
 
     private static boolean pickFirstUnblockedPylaMove(TextMapEngine.SceneText st, float tx, float ty, Decision out) {
+        // Only try goal-aligned directions so blocked pockets fall cleanly through to A* instead of bouncing in corners!
         float[][] opts = {
                 {tx, ty},
                 {tx, 0f},
-                {0f, ty},
-                {0f, -1f}, {-1f, 0f}, {0f, 1f}, {1f, 0f}
+                {0f, ty}
         };
         for (int i = 0; i < opts.length; i++) {
             float vx = opts[i][0];
@@ -801,14 +829,16 @@ public final class ShellyBrain {
         d.aimDy = mag > 0.001f ? (ady / mag) : 0f;
         d.autoTapAim = true;
 
-        // PylaAI Super + Hypercharge rule
+        // PylaAI Hypercharge rule: pop independently whenever ready in combat (<=0.85), never wait for Super!
+        if (cfg.autoHyper && obs.hyperReady && obs.enemyRange <= 0.85f && (nowMs - lastHyperMs) > 4500L) {
+            d.tapHyper = true;
+            lastHyperMs = nowMs;
+            hyperActiveUntilMs = nowMs + 5000L;
+            return;
+        }
+
+        // PylaAI Super rule
         if (cfg.autoSuper && obs.superReady && obs.enemyRange <= PYLA_SUPER_RANGE) {
-            if (cfg.autoHyper && obs.hyperReady && (nowMs - lastHyperMs) > 4500L) {
-                d.tapHyper = true;
-                lastHyperMs = nowMs;
-                hyperActiveUntilMs = nowMs + 5000L;
-                return;
-            }
             if ((nowMs - lastFireMs) >= 220L) {
                 d.fireSuper = true;
                 lastFireMs = nowMs;
@@ -818,7 +848,8 @@ public final class ShellyBrain {
 
         // PylaAI Attack + Gadget rule inside attack_range when enemy_hittable
         if (obs.enemyRange <= PYLA_ATTACK_RANGE) {
-            if (cfg.autoGadget && obs.gadgetReady && (nowMs - lastGadgetMs) > 6500L) {
+            if (cfg.autoGadget && obs.gadgetReady && (nowMs - lastGadgetMs) > 6500L
+                    && (obs.enemyRange >= 0.52f || obs.selfHp < 0.55f)) {
                 d.tapGadget = true;
                 lastGadgetMs = nowMs;
                 gadgetActiveUntilMs = nowMs + 5000L;

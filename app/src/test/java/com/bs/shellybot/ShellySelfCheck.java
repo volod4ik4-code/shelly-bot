@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v6.0 ACCURATE-HP + <50%-HEAL-HOLD SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v6.1 ASH-SELF-FIX + HYPER/SUPER + LOADING-GUARD + FUSED-GAS + A* SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -845,6 +845,127 @@ public final class ShellySelfCheck {
             ShellyBrain.Decision dp3 = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 5600L);
             assertTrue(dp3.moveX < -0.5f && dp3.fireAttack,
                     "PYLA_AI mode inside safe_range (0.30<=0.42) must step back while firing! moveX=" + dp3.moveX);
+
+            // 6. Real bot_run5 (Ash Showdown) regressions:
+            //    a) Self-confusion fix (v_217, v_218, v_219): Ash's red HP/rage bar must NOT override real enemy with r<0.15!
+            //    b) Ready Hypercharge (v_224) & Super (v_222) vs partial rings (v_152, v_155, v_217, v_219, v_220, v_223)
+            //    c) Loading / Matchmaking 10/10 / Battle Card screens (v_002..v_117) must stay !inMatch && !hasExitBtn && !hasLobbyPlayBtn!
+            //    d) Fused live+neural poison gas (v_152, v_153, v_222 flash, v_223) vs 0 false gas on v_021, v_055, v_093!
+            File run5Dir = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run5_frames");
+            if (new File(run5Dir, "v_224.jpg").exists()) {
+                BotConfig r5Cfg = new BotConfig();
+                r5Cfg.botEnabled = true;
+                r5Cfg.showRadar = true;
+                r5Cfg.overlayNx0 = 0.30f; r5Cfg.overlayNx1 = 0.70f; r5Cfg.overlayNy0 = 0.0f; r5Cfg.overlayNy1 = 0.11f;
+                r5Cfg.radarHudNx0 = 0.01f; r5Cfg.radarHudNx1 = 0.25f; r5Cfg.radarHudNy0 = 0.11f; r5Cfg.radarHudNy1 = 0.27f;
+
+                String[] nonMatchFrames = {"v_002.jpg", "v_007.jpg", "v_008.jpg", "v_109.jpg", "v_111.jpg", "v_113.jpg", "v_115.jpg", "v_116.jpg", "v_117.jpg"};
+                for (String nm : nonMatchFrames) {
+                    ShellyVision.Observation onm = new ShellyVision().analyze(loadScaledArgb(new File(run5Dir, nm), 320, 144), 320, 144, r5Cfg);
+                    assertTrue(!onm.inMatch && !onm.hasExitBtn && !onm.hasLobbyPlayBtn,
+                            "run5 " + nm + " non-match screen must stay idle (!inMatch && !exit && !play); inM="
+                                    + onm.inMatch + " exit=" + onm.hasExitBtn + " play=" + onm.hasLobbyPlayBtn);
+                }
+
+                // v_217 & v_219: Ash red HP/rage bar must NOT cause self-enemy r<0.45, and partial Hyper/Super must be FALSE!
+                for (String sf : new String[]{"v_217.jpg", "v_219.jpg"}) {
+                    File f = new File(run5Dir, sf);
+                    ShellyVision vSelf = new ShellyVision();
+                    ShellyVision.Observation os = vSelf.analyze(loadScaledArgb(f, 320, 144), 320, 144, r5Cfg);
+                    vSelf.applyPylaResult(os, pyla.inferSync(loadScaledArgb(f, 640, 288), 640, 288, 6000L));
+                    assertTrue(os.inMatch && !os.hyperReady && !os.superReady,
+                            "run5 " + sf + " must be inMatch with partial hyper/super=false; hyp=" + os.hyperReady + " sup=" + os.superReady);
+                    assertTrue(!os.hasEnemy || os.enemyRange > 0.45f,
+                            "run5 " + sf + " must NOT confuse Ash's own red HP/rage bar as close enemy! r=" + os.enemyRange);
+                }
+
+                // v_155 (40% Hyper) must be false; v_224 (100% glowing lavender Hyper) must be TRUE; v_222 (100% Super + gas flash) must detect BOTH!
+                ShellyVision.Observation o155 = new ShellyVision().analyze(loadScaledArgb(new File(run5Dir, "v_155.jpg"), 320, 144), 320, 144, r5Cfg);
+                assertTrue(!o155.hyperReady, "run5 v_155 (40% Hypercharge) must NOT report hyperReady=true!");
+
+                ShellyVision.Observation o224 = new ShellyVision().analyze(loadScaledArgb(new File(run5Dir, "v_224.jpg"), 320, 144), 320, 144, r5Cfg);
+                assertTrue(o224.inMatch && o224.hyperReady, "run5 v_224 (100% glowing Hypercharge) MUST report hyperReady=true & inMatch=true!");
+
+                ShellyVision v222 = new ShellyVision();
+                ShellyVision.Observation o222 = v222.analyze(loadScaledArgb(new File(run5Dir, "v_222.jpg"), 320, 144), 320, 144, r5Cfg);
+                v222.applyPylaResult(o222, pyla.inferSync(loadScaledArgb(new File(run5Dir, "v_222.jpg"), 640, 288), 640, 288, 6100L));
+                int gas222 = 0;
+                for (char c : o222.scene.grid) if (c == 'X') gas222++;
+                assertTrue(o222.superReady && !o222.hyperReady && gas222 >= 12,
+                        "run5 v_222 must detect ready Super & >=12 fused poison gas cells even during Frank flash! sup="
+                                + o222.superReady + " hyp=" + o222.hyperReady + " gas=" + gas222);
+
+                ShellyVision v055 = new ShellyVision();
+                ShellyVision.Observation o055 = v055.analyze(loadScaledArgb(new File(run5Dir, "v_055.jpg"), 320, 144), 320, 144, r5Cfg);
+                v055.applyPylaResult(o055, pyla.inferSync(loadScaledArgb(new File(run5Dir, "v_055.jpg"), 640, 288), 640, 288, 6200L));
+                int gas055 = 0;
+                for (char c : o055.scene.grid) if (c == 'X') gas055++;
+                assertTrue(gas055 == 0, "run5 v_055 (acid canals, zero poison gas) must have 0 gas 'X' cells, got " + gas055);
+            }
+
+            // 7. PYLA_AI independent Hypercharge (even when superReady==false!), low-HP safe spacing, cube under fire, & A* around walls!
+            ShellyBrain hypBrain = new ShellyBrain();
+            ShellyVision.Observation hypNoSup = new ShellyVision.Observation();
+            hypNoSup.inMatch = true;
+            hypNoSup.hasEnemy = true;
+            hypNoSup.superReady = false;
+            hypNoSup.hyperReady = true;
+            hypNoSup.enemyDx = 0.245f * 0.40f;
+            hypNoSup.enemyRange = 0.40f;
+            ShellyBrain.Decision dHypOnly = hypBrain.decide(hypNoSup, pylaCfg, 2.22f, 8000L);
+            assertTrue(dHypOnly.tapHyper, "PYLA_AI must activate ready Hypercharge even when Super is NOT charged!");
+
+            // Low-HP (<50%) in PYLA_AI must back off from enemy at 0.65 instead of rushing into melee!
+            ShellyBrain lowMoveBrain = new ShellyBrain();
+            ShellyVision.Observation lowPyla = new ShellyVision.Observation();
+            lowPyla.inMatch = true;
+            lowPyla.hasEnemy = true;
+            lowPyla.selfHp = 0.35f;
+            lowPyla.enemyDx = 0.245f * 0.65f;
+            lowPyla.enemyRange = 0.65f;
+            ShellyBrain.Decision dLowBack = lowMoveBrain.decide(lowPyla, pylaCfg, 2.22f, 9000L);
+            assertTrue(dLowBack.moveX < -0.5f && !dLowBack.fireAttack,
+                    "PYLA_AI below 50% HP must back off and hold fire at 0.65 range instead of walking into Frank! moveX=" + dLowBack.moveX);
+
+            // Distant cube (1.50) behind closer enemy (1.05) must NOT hijack movement toward cube!
+            ShellyVision.Observation riskyCube = new ShellyVision.Observation();
+            riskyCube.inMatch = true;
+            riskyCube.hasEnemy = true;
+            riskyCube.enemyDx = 0.245f * 1.05f;
+            riskyCube.enemyRange = 1.05f;
+            riskyCube.hasPowerCube = true;
+            riskyCube.cubeDx = -0.245f * 1.50f;
+            riskyCube.cubeRange = 1.50f;
+            ShellyBrain.Decision dNoDive = new ShellyBrain().decide(riskyCube, pylaCfg, 2.22f, 9500L);
+            assertTrue(!"A* збір куба 🟢".equals(dNoDive.status) && !"Збираю куб 🟢".equals(dNoDive.status),
+                    "Must NOT dive past closer enemy (1.05) for distant cube (1.50); status=" + dNoDive.status);
+
+            // PYLA_AI with enemy behind U-shaped wall must route via A* through open south gap (moveY > 0.25), not oscillate left/up!
+            TextMapEngine.SceneText uWall = new TextMapEngine.SceneText();
+            Arrays.fill(uWall.grid, '.');
+            uWall.calibrated = true;
+            uWall.selfGx = 14; uWall.selfGy = 7;
+            uWall.grid[7 * TextMapEngine.GW + 14] = '@';
+            for (int gx = 12; gx <= 16; gx++) uWall.grid[5 * TextMapEngine.GW + gx] = '#'; // top wall
+            for (int gy = 5; gy <= 8; gy++) {
+                uWall.grid[gy * TextMapEngine.GW + 12] = '#'; // left wall
+                uWall.grid[gy * TextMapEngine.GW + 16] = '#'; // right wall
+            }
+            uWall.grid[3 * TextMapEngine.GW + 14] = 'E'; // enemy directly above U-wall
+            uWall.enemyLos = TextMapEngine.hasLineOfSight(uWall, 14, 7, 14, 3);
+            ShellyVision.Observation uObs = new ShellyVision.Observation();
+            uObs.inMatch = true;
+            uObs.hasEnemy = true;
+            uObs.enemyX = uWall.cellCenterNx(14);
+            uObs.enemyY = uWall.cellCenterNy(3);
+            uObs.enemyDx = 0f;
+            uObs.enemyDy = uObs.enemyY - 0.50f;
+            uObs.enemyRange = 0.75f;
+            uObs.scene = uWall;
+            ShellyBrain.Decision dU = new ShellyBrain().decide(uObs, pylaCfg, 2.22f, 9800L);
+            assertTrue(dU.moveY > 0.25f,
+                    "PYLA_AI inside U-shaped wall pocket with enemy above must route SOUTH out of pocket via A*! move=("
+                            + dU.moveX + "," + dU.moveY + ") st=" + dU.status);
         } finally {
             pyla.close();
         }
@@ -1006,6 +1127,7 @@ public final class ShellySelfCheck {
         fillRect(frame, w, h, 0.475f, 0.28f, 0.525f, 0.34f, 0xFFFF1028); // Incoming 2+ cell red projectile between enemy & Shelly
         ShellyVision.Observation obs2 = vision2.analyze(frame, w, h, cfg);
         assertTrue(obs2.hasThreat, "Incoming red bullet cluster from visible enemy must trigger threat");
+        obs2.inMatch = true; // synthetic frame has no HUD buttons drawn
 
         ShellyBrain.Decision dodge = brain.decide(obs2, cfg, 2.17f, 1000L);
         assertTrue(dodge.active && Math.abs(dodge.moveX) > 0.65f, "Must juke horizontally against vertical bullet");

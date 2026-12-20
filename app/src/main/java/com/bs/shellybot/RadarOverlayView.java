@@ -190,11 +190,12 @@ public final class RadarOverlayView extends View {
         float sx = o.selfX * w;
         float sy = o.selfY * h;
 
-        // 1. Full-cell arena tile overlay (# walls, * bushes, ~ water, X gas) so user sees EVERYTHING the bot sees!
+        // 1..4. Arena terrain, A* route, damage rings, and combat targets (only when actually in a live match!)
         int wallCells = 0;
         int bushCells = 0;
         int waterCells = 0;
         int gasCells = 0;
+        if (o.inMatch) {
         if (o.scene != null && o.scene.calibrated) {
             float halfCellW = ((TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0) * w) / (TextMapEngine.GW * 2f) - 1.5f;
             float halfCellH = ((TextMapEngine.MAP_Y1 - TextMapEngine.MAP_Y0) * h) / (TextMapEngine.GH * 2f) - 1.5f;
@@ -349,6 +350,7 @@ public final class RadarOverlayView extends View {
             canvas.drawCircle(tx, ty, 14f, gasPaint);
             drawTag(canvas, "⚡ КУЛЯ!", tx - 38f, Math.max(34f, ty - 18f), 0xFFEA80FC);
         }
+        } // end if (o.inMatch)
 
         if (o.hasExitBtn) {
             drawTag(canvas, "🔘 ВИЙТИ", o.exitBtnX * w - 45f, o.exitBtnY * h - 18f, 0xFF80D8FF);

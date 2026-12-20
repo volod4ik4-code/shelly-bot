@@ -542,7 +542,7 @@ public final class PylaOnnxDetector {
                         int off = rowOff + px;
                         int cid = cids[off] & 0xFF;
                         float cf = confs != null ? confs[off] : 1.0f;
-                        if (cid == 14 && cf >= 0.45f) {
+                        if (cid == 14 && cf >= 0.34f) {
                             gasVotes++;
                         } else if (cid == 4 && cf >= 0.48f) {
                             waterVotes++;
@@ -555,7 +555,7 @@ public final class PylaOnnxDetector {
                 }
 
                 char ch = '.';
-                if (gasVotes >= 4) {
+                if (gasVotes >= 3) {
                     ch = 'X';
                     float dx = nx - res.playerX;
                     float dy = ny - res.playerY;
