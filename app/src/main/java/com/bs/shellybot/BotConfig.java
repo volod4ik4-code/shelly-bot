@@ -59,11 +59,16 @@ public final class BotConfig {
     public volatile float gadgetX = 0.788f;
     public volatile float gadgetY = 0.882f;
 
-    // Live normalized overlay pill bounds so ShellyVision masks out its own red STOP/REC buttons
+    // Live normalized overlay pill & radar HUD bounds so ShellyVision masks out its own UI panels
     public volatile float overlayNx0 = -1f;
     public volatile float overlayNy0 = -1f;
     public volatile float overlayNx1 = -1f;
     public volatile float overlayNy1 = -1f;
+
+    public volatile float radarHudNx0 = -1f;
+    public volatile float radarHudNy0 = -1f;
+    public volatile float radarHudNx1 = -1f;
+    public volatile float radarHudNy1 = -1f;
 
     public static BotConfig get() {
         return INSTANCE;

@@ -899,9 +899,14 @@ public final class ShellyVision {
     }
 
     private static boolean isInsideOverlay(float nx, float ny, BotConfig cfg) {
-        return cfg != null && cfg.overlayNx0 >= -0.05f
+        if (cfg == null) return false;
+        boolean inPill = cfg.overlayNx0 >= -0.05f
                 && nx >= cfg.overlayNx0 && nx <= cfg.overlayNx1
                 && ny >= cfg.overlayNy0 && ny <= cfg.overlayNy1;
+        if (inPill) return true;
+        return cfg.showRadar && cfg.radarHudNx0 >= -0.05f
+                && nx >= cfg.radarHudNx0 && nx <= cfg.radarHudNx1
+                && ny >= cfg.radarHudNy0 && ny <= cfg.radarHudNy1;
     }
 
     private static boolean isAmmoOrange(int r, int g, int b) {

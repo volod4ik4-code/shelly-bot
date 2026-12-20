@@ -4,92 +4,186 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.view.View;
 
 /**
- * Pure-cyan (#00E5FF) AI debug radar showing:
- * - Outer 100% chip ring (680 dmg)
- * - Inner 42% point-blank MAX DAMAGE ring (3400 Attack / 6480 Super!)
+ * Full-transparency AI debug radar & Ukrainian telemetry HUD:
+ * - Highlights detected bushes (*), walls (#), water (~), and poison gas (X) right on the arena
+ * - Draws live A* path polyline, Shelly 45% (3400/6480) & 100% (680) damage rings, and joystick vector
+ * - Simultaneously labels enemy + LOS wall status, Power Cube box, nearest bush, and UI auto-tap targets
+ * - Renders a detailed 8-line Ukrainian diagnostic panel explaining everything the bot sees and decides
  */
 public final class RadarOverlayView extends View {
 
-    private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint selfPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint outerConePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint killZonePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pathPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint asciiBgPaint = new Paint();
+    private final Paint bushPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint wallPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint waterPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint gasPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint enemyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private final Paint labelBgPaint = new Paint();
+    private final Paint labelTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hudBgPaint = new Paint();
+    private final Paint hudBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hudTitlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hudLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint asciiTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF coneRect = new RectF();
+    private final RectF tmpRect = new RectF();
 
     private ShellyVision.Observation obs;
     private ShellyBrain.Decision dec;
+    private String pylaStatus = "";
+    private boolean botActive = false;
 
     public RadarOverlayView(Context context) {
         super(context);
-        strokePaint.setStyle(Paint.Style.STROKE);
-        strokePaint.setStrokeWidth(3.5f);
-        strokePaint.setColor(0xDD00E5FF);
+        selfPaint.setStyle(Paint.Style.STROKE);
+        selfPaint.setStrokeWidth(3.2f);
+        selfPaint.setColor(0xEE00E5FF);
 
         outerConePaint.setStyle(Paint.Style.STROKE);
-        outerConePaint.setStrokeWidth(1.8f);
+        outerConePaint.setStrokeWidth(1.6f);
         outerConePaint.setColor(0x4400E5FF);
 
         killZonePaint.setStyle(Paint.Style.STROKE);
-        killZonePaint.setStrokeWidth(2.8f);
-        killZonePaint.setColor(0xAA00E5FF);
-
-        textPaint.setColor(0xEE00E5FF);
-        textPaint.setTextSize(24f);
+        killZonePaint.setStrokeWidth(2.4f);
+        killZonePaint.setColor(0x9900E5FF);
 
         pathPaint.setStyle(Paint.Style.STROKE);
-        pathPaint.setStrokeWidth(4.0f);
+        pathPaint.setStrokeWidth(3.8f);
         pathPaint.setColor(0xEE69F0AE);
 
-        asciiBgPaint.setStyle(Paint.Style.FILL);
-        asciiBgPaint.setColor(0xB80E0B1A);
+        // Feedback-safe arena tile markers (thin translucent strokes, B>112 on pink so never matches crimson HP!)
+        bushPaint.setStyle(Paint.Style.STROKE);
+        bushPaint.setStrokeWidth(1.8f);
+        bushPaint.setColor(0x9964FFDA);
 
-        asciiTextPaint.setColor(0xEE80D8FF);
-        asciiTextPaint.setTypeface(android.graphics.Typeface.MONOSPACE);
-        asciiTextPaint.setTextSize(15f);
+        wallPaint.setStyle(Paint.Style.STROKE);
+        wallPaint.setStrokeWidth(1.5f);
+        wallPaint.setColor(0x66B388FF);
+
+        waterPaint.setStyle(Paint.Style.STROKE);
+        waterPaint.setStrokeWidth(1.6f);
+        waterPaint.setColor(0x8840C4FF);
+
+        gasPaint.setStyle(Paint.Style.STROKE);
+        gasPaint.setStrokeWidth(1.8f);
+        gasPaint.setColor(0xAAEEFF41);
+
+        enemyPaint.setStyle(Paint.Style.STROKE);
+        enemyPaint.setStrokeWidth(3.0f);
+        enemyPaint.setColor(0xEEFF4090); // B=144 (>112) -> never triggers crimson HP pixel scanner!
+
+        boxPaint.setStyle(Paint.Style.STROKE);
+        boxPaint.setStrokeWidth(2.6f);
+        boxPaint.setColor(0xEEFFD54F);
+
+        labelBgPaint.setStyle(Paint.Style.FILL);
+        labelBgPaint.setColor(0xBB0D0A1A);
+
+        labelTextPaint.setColor(0xFFF5F5F5);
+        labelTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        labelTextPaint.setTextSize(19f);
+
+        hudBgPaint.setStyle(Paint.Style.FILL);
+        hudBgPaint.setColor(0xCC0D0A1C);
+
+        hudBorderPaint.setStyle(Paint.Style.STROKE);
+        hudBorderPaint.setStrokeWidth(1.6f);
+        hudBorderPaint.setColor(0xAA7C4DFF);
+
+        hudTitlePaint.setColor(0xFFFFD54F);
+        hudTitlePaint.setTypeface(Typeface.DEFAULT_BOLD);
+        hudTitlePaint.setTextSize(17f);
+
+        hudLinePaint.setColor(0xFFE0F7FA);
+        hudLinePaint.setTypeface(Typeface.MONOSPACE);
+        hudLinePaint.setTextSize(15f);
+
+        asciiTextPaint.setColor(0xDD80D8FF);
+        asciiTextPaint.setTypeface(Typeface.MONOSPACE);
+        asciiTextPaint.setTextSize(13.5f);
     }
 
-    public void updateTelemetry(ShellyVision.Observation obs, ShellyBrain.Decision dec) {
+    public void updateTelemetry(ShellyVision.Observation obs, ShellyBrain.Decision dec,
+                                String pylaStatus, boolean botActive) {
         this.obs = obs;
         this.dec = dec;
+        this.pylaStatus = pylaStatus != null ? pylaStatus : "";
+        this.botActive = botActive;
         postInvalidate();
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        ShellyVision.Observation o = this.obs;
-        ShellyBrain.Decision d = this.dec;
-        if (o == null || o.blindFallback) return;
-
         int w = getWidth();
         int h = getHeight();
         if (w < 50 || h < 50) return;
 
+        BotConfig cfg = BotConfig.get();
+        ShellyVision.Observation o = this.obs;
+        ShellyBrain.Decision d = this.dec;
+
+        if (o == null || o.blindFallback) {
+            drawWaitingBanner(canvas, w, h, cfg);
+            return;
+        }
+
         float sx = o.selfX * w;
         float sy = o.selfY * h;
 
-        // Outer 100% chip range (680 dmg)
-        float rx = ShellyVision.CONE_RADIUS_X * w;
-        float ry = ShellyVision.CONE_RADIUS_Y * h;
-        coneRect.set(sx - rx, sy - ry, sx + rx, sy + ry);
-        canvas.drawOval(coneRect, outerConePaint);
-
-        // Inner 42% point-blank MAX DAMAGE kill-zone (3400 Attack / 6480 Super!)
-        float krx = rx * ShellyBrain.KILL_ZONE_RANGE;
-        float kry = ry * ShellyBrain.KILL_ZONE_RANGE;
-        coneRect.set(sx - krx, sy - kry, sx + krx, sy + kry);
-        canvas.drawOval(coneRect, killZonePaint);
-
-        canvas.drawCircle(sx, sy, 12f, strokePaint);
-
-        // Draw live A* path on the arena + compact live ASCII Text Map in top-left corner
+        // 1. Subtle arena tile overlay + count terrain cells (# walls, * bushes, ~ water, X gas)
+        int wallCells = 0;
+        int bushCells = 0;
+        int waterCells = 0;
+        int gasCells = 0;
         if (o.scene != null && o.scene.calibrated) {
+            for (int gy = 0; gy < TextMapEngine.GH; gy++) {
+                float cy = o.scene.cellCenterNy(gy) * h;
+                int rowOff = gy * TextMapEngine.GW;
+                for (int gx = 0; gx < TextMapEngine.GW; gx++) {
+                    char ch = o.scene.grid[rowOff + gx];
+                    if (ch == '.' || ch == '@') continue;
+                    float cx = o.scene.cellCenterNx(gx) * w;
+                    // Skip drawing markers inside our own left telemetry box
+                    if (cfg.radarHudNx0 >= 0f && cx >= cfg.radarHudNx0 * w && cx <= cfg.radarHudNx1 * w
+                            && cy >= cfg.radarHudNy0 * h && cy <= cfg.radarHudNy1 * h) {
+                        if (ch == '#') wallCells++;
+                        else if (ch == '*') bushCells++;
+                        else if (ch == '~') waterCells++;
+                        else if (ch == 'X') gasCells++;
+                        continue;
+                    }
+                    if (ch == '*') {
+                        bushCells++;
+                        // Diamond marker on every detected bush tile!
+                        canvas.drawLine(cx, cy - 6f, cx + 6f, cy, bushPaint);
+                        canvas.drawLine(cx + 6f, cy, cx, cy + 6f, bushPaint);
+                        canvas.drawLine(cx, cy + 6f, cx - 6f, cy, bushPaint);
+                        canvas.drawLine(cx - 6f, cy, cx, cy - 6f, bushPaint);
+                    } else if (ch == '~') {
+                        waterCells++;
+                        canvas.drawCircle(cx, cy, 4.5f, waterPaint);
+                    } else if (ch == 'X') {
+                        gasCells++;
+                        canvas.drawLine(cx - 5f, cy - 5f, cx + 5f, cy + 5f, gasPaint);
+                        canvas.drawLine(cx - 5f, cy + 5f, cx + 5f, cy - 5f, gasPaint);
+                    } else if (ch == '#') {
+                        wallCells++;
+                        canvas.drawRect(cx - 2.5f, cy - 2.5f, cx + 2.5f, cy + 2.5f, wallPaint);
+                    }
+                }
+            }
+
+            // 2. Live green A* route polyline
             if (o.scene.lastPathLen > 0) {
                 float px = sx;
                 float py = sy;
@@ -101,54 +195,210 @@ public final class RadarOverlayView extends View {
                     px = nx;
                     py = ny;
                 }
-                canvas.drawCircle(px, py, 9f, pathPaint);
-            }
-            if (BotConfig.get().showAsciiMap) {
-                float boxX = 14f;
-                float boxY = h * 0.13f;
-                float lineH = 16f;
-                float boxW = TextMapEngine.GW * 9.2f + 16f;
-                float boxH = TextMapEngine.GH * lineH + 28f;
-                canvas.drawRoundRect(boxX, boxY, boxX + boxW, boxY + boxH, 10f, 10f, asciiBgPaint);
-                String hdr = o.pylaAiActive
-                        ? ("PylaAI ONNX " + o.pylaInferMs + "ms (# стіна ~ вода * кущ @ ти)")
-                        : "TEXT MAP (# стіна ~ вода * кущ @ ти)";
-                canvas.drawText(hdr, boxX + 8f, boxY + 16f, asciiTextPaint);
-                for (int gy = 0; gy < TextMapEngine.GH; gy++) {
-                    String row = new String(o.scene.grid, gy * TextMapEngine.GW, TextMapEngine.GW);
-                    canvas.drawText(row, boxX + 8f, boxY + 32f + gy * lineH, asciiTextPaint);
-                }
+                canvas.drawCircle(px, py, 8f, pathPaint);
             }
         }
 
+        // 3. Shelly damage rings: outer 100% chip (680 dmg) & inner 45% MAX BURST (3400 / 6480!)
+        float rx = ShellyVision.CONE_RADIUS_X * w;
+        float ry = ShellyVision.CONE_RADIUS_Y * h;
+        coneRect.set(sx - rx, sy - ry, sx + rx, sy + ry);
+        canvas.drawOval(coneRect, outerConePaint);
+
+        float krx = rx * ShellyBrain.KILL_ZONE_RANGE;
+        float kry = ry * ShellyBrain.KILL_ZONE_RANGE;
+        coneRect.set(sx - krx, sy - kry, sx + krx, sy + kry);
+        canvas.drawOval(coneRect, killZonePaint);
+
+        canvas.drawCircle(sx, sy, 12f, selfPaint);
+
+        if (o.inPoisonGas) {
+            drawTag(canvas, "☠ ТИ В ЯДІ!", sx - 52f, Math.max(36f, sy - 42f), 0xFFEEFF41);
+        } else if (o.inBush) {
+            drawTag(canvas, "🌿 В КУЩІ (схована)", sx - 78f, Math.max(36f, sy - 42f), 0xFF64FFDA);
+        }
+
+        // Joystick movement vector arrow
         if (d != null && d.active && Math.hypot(d.moveX, d.moveY) > 0.08f) {
-            canvas.drawLine(sx, sy, sx + d.moveX * 95f, sy + d.moveY * 95f, strokePaint);
+            float ex = sx + d.moveX * 92f;
+            float ey = sy + d.moveY * 92f;
+            canvas.drawLine(sx, sy, ex, ey, selfPaint);
+            canvas.drawCircle(ex, ey, 5f, selfPaint);
+        }
+
+        // 4. Draw ALL detected targets simultaneously (Bush + Box + Enemy + Exit/Play buttons!)
+        if (o.hasBush && !o.inBush) {
+            float gx = o.bushX * w;
+            float gy = o.bushY * h;
+            canvas.drawCircle(gx, gy, 16f, bushPaint);
+            canvas.drawLine(sx, sy, gx, gy, bushPaint);
+            int bPct = Math.round(o.bushRange * 100f);
+            drawTag(canvas, "🌿 КУЩ " + bPct + "%", gx - 48f, Math.max(34f, gy - 20f), 0xFF64FFDA);
+        }
+
+        if (o.hasPowerBox) {
+            float bx = o.boxX * w;
+            float by = o.boxY * h;
+            canvas.drawRect(bx - 16f, by - 16f, bx + 16f, by + 16f, boxPaint);
+            canvas.drawLine(sx, sy, bx, by, boxPaint);
+            int pct = Math.round(o.boxRange * 100f);
+            boolean los = o.scene == null || o.scene.boxLos;
+            drawTag(canvas, "📦 БАНКА " + pct + "%" + (los ? "" : " [СТІНА]"),
+                    bx - 64f, Math.max(34f, by - 22f), 0xFFFFD54F);
         }
 
         if (o.hasEnemy) {
             float ex = o.enemyX * w;
             float ey = o.enemyY * h;
-            canvas.drawCircle(ex, ey, 22f, strokePaint);
-            canvas.drawLine(sx, sy, ex, ey, outerConePaint);
+            canvas.drawCircle(ex, ey, 22f, enemyPaint);
+            boolean los = o.scene == null || o.scene.enemyLos;
+            canvas.drawLine(sx, sy, ex, ey, los ? enemyPaint : wallPaint);
             int pct = Math.round(o.enemyRange * 100f);
-            String zone = o.enemyRange <= ShellyBrain.KILL_ZONE_RANGE ? "MAX 3400/6480!" : (pct + "%");
-            canvas.drawText(zone + " [" + o.ammoCount + " патр]", ex - 55f, Math.max(30f, ey - 28f), textPaint);
-        } else if (o.hasPowerBox) {
-            float bx = o.boxX * w;
-            float by = o.boxY * h;
-            canvas.drawCircle(bx, by, 18f, killZonePaint);
-            canvas.drawLine(sx, sy, bx, by, outerConePaint);
-            int pct = Math.round(o.boxRange * 100f);
-            canvas.drawText("БАНКА " + pct + "% [" + o.ammoCount + " патр]",
-                    bx - 65f, Math.max(30f, by - 24f), textPaint);
-        } else if (o.inBush) {
-            canvas.drawText("🌿 В КУЩАХ", sx - 55f, Math.max(30f, sy - 42f), textPaint);
-        } else if (o.hasBush) {
-            float gx = o.bushX * w;
-            float gy = o.bushY * h;
-            canvas.drawCircle(gx, gy, 16f, outerConePaint);
-            canvas.drawLine(sx, sy, gx, gy, outerConePaint);
-            canvas.drawText("🌿 КУЩ", gx - 35f, Math.max(30f, gy - 20f), textPaint);
+            String dmgZone = o.enemyRange <= ShellyBrain.KILL_ZONE_RANGE ? "MAX 3400!"
+                    : (o.enemyRange <= ShellyBrain.MID_DAMAGE_RANGE ? "2040" : "чіп 680");
+            String losTag = los ? "✅" : "🧱СТІНА";
+            drawTag(canvas, "🎯 ВОРОГ " + pct + "% (" + dmgZone + " " + losTag + ")",
+                    ex - 95f, Math.max(34f, ey - 26f), 0xFFFF80AB);
         }
+
+        if (o.hasExitBtn) {
+            drawTag(canvas, "🔘 ВИЙТИ", o.exitBtnX * w - 45f, o.exitBtnY * h - 18f, 0xFF80D8FF);
+        } else if (o.hasLobbyPlayBtn) {
+            drawTag(canvas, "🔘 ГРАТИ", o.playBtnX * w - 45f, o.playBtnY * h - 18f, 0xFFFFD54F);
+        }
+
+        // 5. Detailed Ukrainian Telemetry Panel (top-left, exported to cfg.radarHudNx0..Ny1 so Vision masks it!)
+        drawTelemetryPanel(canvas, w, h, cfg, o, d, wallCells, bushCells, waterCells, gasCells);
+    }
+
+    private void drawWaitingBanner(Canvas canvas, int w, int h, BotConfig cfg) {
+        float boxX = 14f;
+        float boxY = h * 0.12f;
+        float boxW = Math.min(w * 0.44f, 470f);
+        float boxH = 68f;
+        tmpRect.set(boxX, boxY, boxX + boxW, boxY + boxH);
+        canvas.drawRoundRect(tmpRect, 10f, 10f, hudBgPaint);
+        canvas.drawRoundRect(tmpRect, 10f, 10f, hudBorderPaint);
+        canvas.drawText("👁 РАДАР ШЕЛЛІ | " + (pylaStatus.isEmpty() ? "Очікування кадру..." : pylaStatus),
+                boxX + 10f, boxY + 24f, hudTitlePaint);
+        canvas.drawText("Увімкни захоплення екрана в додатку, щоб бачити карту й кущі",
+                boxX + 10f, boxY + 48f, hudLinePaint);
+        exportHudBounds(cfg, boxX, boxY, boxX + boxW, boxY + boxH, w, h);
+    }
+
+    private void drawTelemetryPanel(Canvas canvas, int w, int h, BotConfig cfg,
+                                    ShellyVision.Observation o, ShellyBrain.Decision d,
+                                    int wallCells, int bushCells, int waterCells, int gasCells) {
+        boolean showAscii = cfg.showAsciiMap && o.scene != null && o.scene.calibrated;
+        String aiLine = o.pylaAiActive
+                ? ("🧠 ЗІР: PylaAI ONNX (" + o.pylaInferMs + " мс) — нейромережа активна")
+                : ("🧠 ЗІР: Колірний A* (" + (pylaStatus.isEmpty() ? "fallback" : pylaStatus) + ")");
+
+        String modeTag = botActive ? "▶ ГРАЄ" : "⏸ ОГЛЯД";
+        String statusStr = (d != null && d.status != null) ? d.status : (o.inMatch ? "Аналіз" : "Поза боєм");
+        String line2 = "🎮 " + modeTag + " [" + cfg.mode.name() + "] → " + statusStr;
+
+        int hpPct = Math.round(o.selfHp * 100f);
+        String line3 = "🧍 ТИ: ХП ~" + hpPct + "% | Патр:" + o.ammoCount + "/3"
+                + " | Ульта:" + (o.superReady ? "✅" : "—")
+                + " Гадж:" + (o.gadgetReady ? "✅" : "—")
+                + " Гіп:" + (o.hyperReady ? "✅" : "—");
+
+        String nearBushStr = o.inBush ? "0% (ТИ ВСЕРЕДИНІ!)"
+                : (o.hasBush ? (Math.round(o.bushRange * 100f) + "%") : "немає");
+        String line4 = "🌿 КУЩІ: В кущі:" + (o.inBush ? "ТАК ✅" : "НІ")
+                + " | Тайлів(*):" + bushCells + " | Найбл:" + nearBushStr;
+
+        String line5 = "🗺 КАРТА: Стіни(#):" + wallCells
+                + " | Вода(~):" + waterCells
+                + " | Яд(X):" + gasCells + (o.inPoisonGas ? " [У ЯДІ!]" : "");
+
+        String enemyStr;
+        if (o.hasEnemy) {
+            boolean los = o.scene == null || o.scene.enemyLos;
+            enemyStr = Math.round(o.enemyRange * 100f) + "% | Простріл: " + (los ? "ЧИСТО ✅" : "ЗА СТІНОЮ 🧱");
+        } else {
+            enemyStr = "немає в полі зору";
+        }
+        String line6 = "🎯 ВОРОГ: " + enemyStr;
+
+        String boxStr;
+        if (o.hasPowerBox) {
+            boolean blos = o.scene == null || o.scene.boxLos;
+            boxStr = Math.round(o.boxRange * 100f) + "% | Простріл: " + (blos ? "ЧИСТО ✅" : "ЗА СТІНОЮ 🧱");
+        } else {
+            boxStr = "немає поруч";
+        }
+        String line7 = "📦 БАНКА: " + boxStr;
+
+        int pathSteps = (o.scene != null) ? o.scene.lastPathLen : 0;
+        String fireAct = "мовчить";
+        if (d != null) {
+            if (d.tapHyper) fireAct = "🟣 ГІПЕР";
+            else if (d.tapGadget) fireAct = "🟢 ГАДЖЕТ";
+            else if (d.fireSuper) fireAct = "💥 УЛЬТА 6480!";
+            else if (d.spamAttack) fireAct = "💥 СПАМ БАНКИ!";
+            else if (d.fireAttack) fireAct = (d.autoTapAim ? "🔫 АВТО-АТАКА" : "🔫 СВАЙП-АТАКА");
+            else if (d.tapPlayAgain) fireAct = "🔘 ТАП КНОПКИ UI";
+        }
+        String moveAct = (d != null && Math.hypot(d.moveX, d.moveY) > 0.08f)
+                ? String.format("(%.1f, %.1f)", d.moveX, d.moveY) : "стоїть";
+        String line8 = "🧭 A*: " + (pathSteps > 0 ? (pathSteps + " кр.") : "прямо")
+                + " | Рух:" + moveAct + " | Вогонь:" + fireAct;
+
+        String[] lines = {line2, line3, line4, line5, line6, line7, line8};
+
+        float boxX = 12f;
+        float boxY = h * 0.115f;
+        float lineH = 18.5f;
+        float asciiLineH = 14.5f;
+        float maxW = hudTitlePaint.measureText(aiLine);
+        for (String s : lines) {
+            float tw = hudLinePaint.measureText(s);
+            if (tw > maxW) maxW = tw;
+        }
+        float boxW = Math.min(w * 0.50f, maxW + 20f);
+        float boxH = 26f + lines.length * lineH + (showAscii ? (10f + TextMapEngine.GH * asciiLineH) : 6f);
+
+        tmpRect.set(boxX, boxY, boxX + boxW, boxY + boxH);
+        canvas.drawRoundRect(tmpRect, 10f, 10f, hudBgPaint);
+        canvas.drawRoundRect(tmpRect, 10f, 10f, hudBorderPaint);
+
+        // Export exact normalized panel bounds so ShellyVision masks this telemetry panel completely
+        exportHudBounds(cfg, boxX, boxY, boxX + boxW, boxY + boxH, w, h);
+
+        float ty = boxY + 20f;
+        canvas.drawText(aiLine, boxX + 9f, ty, hudTitlePaint);
+        for (String s : lines) {
+            ty += lineH;
+            canvas.drawText(s, boxX + 9f, ty, hudLinePaint);
+        }
+
+        if (showAscii) {
+            ty += 6f;
+            for (int gy = 0; gy < TextMapEngine.GH; gy++) {
+                ty += asciiLineH;
+                String row = new String(o.scene.grid, gy * TextMapEngine.GW, TextMapEngine.GW);
+                canvas.drawText(row, boxX + 9f, ty, asciiTextPaint);
+            }
+        }
+    }
+
+    private void drawTag(Canvas canvas, String text, float x, float y, int color) {
+        float tw = labelTextPaint.measureText(text);
+        float bx = Math.max(6f, Math.min(getWidth() - tw - 14f, x));
+        float by = Math.max(24f, Math.min(getHeight() - 10f, y));
+        tmpRect.set(bx - 5f, by - 17f, bx + tw + 5f, by + 5f);
+        canvas.drawRoundRect(tmpRect, 6f, 6f, labelBgPaint);
+        labelTextPaint.setColor(color);
+        canvas.drawText(text, bx, by, labelTextPaint);
+    }
+
+    private static void exportHudBounds(BotConfig cfg, float x0, float y0, float x1, float y1, int w, int h) {
+        if (cfg == null || w <= 0 || h <= 0) return;
+        cfg.radarHudNx0 = Math.max(0f, (x0 - 4f) / w);
+        cfg.radarHudNy0 = Math.max(0f, (y0 - 4f) / h);
+        cfg.radarHudNx1 = Math.min(1f, (x1 + 4f) / w);
+        cfg.radarHudNy1 = Math.min(1f, (y1 + 4f) / h);
     }
 }

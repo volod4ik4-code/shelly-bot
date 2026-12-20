@@ -404,12 +404,15 @@ public class OverlayBotService extends Service {
         boolean allowedOnScreen = !cfg.onlyShowInGame || BotAccessibilityService.isGameInForeground();
         BotAccessibilityService acc = BotAccessibilityService.getInstance();
 
-        if (!cfg.botEnabled || !allowedOnScreen || menuExpanded) {
+        boolean wantPassiveRadar = !cfg.botEnabled && cfg.showRadar && mediaProjection != null
+                && allowedOnScreen && !menuExpanded;
+
+        if ((!cfg.botEnabled && !wantPassiveRadar) || !allowedOnScreen || menuExpanded) {
             if (acc != null) {
                 acc.releaseMovementIfHeld();
             }
             if (radarView != null) {
-                radarView.updateTelemetry(null, null);
+                radarView.updateTelemetry(null, null, pylaDetector.getStatusText(), false);
             }
             if (menuExpanded && cfg.botEnabled) {
                 cfg.liveStatus = "Меню (пауза)";
@@ -422,7 +425,7 @@ public class OverlayBotService extends Service {
             return;
         }
 
-        if (acc == null) {
+        if (cfg.botEnabled && acc == null) {
             cfg.liveStatus = "Увімкни Спецможливості!";
             refreshUiLabels();
             return;
@@ -435,7 +438,7 @@ public class OverlayBotService extends Service {
         int dpi = size[2];
 
         // Keep feeding PylaAI ONNX worker on background thread even while gesture is in flight for zero-latency updates!
-        if (acc.isBusy(now)) {
+        if (cfg.botEnabled && acc != null && acc.isBusy(now)) {
             if (mediaProjection != null && pylaDetector.isReady()) {
                 ensureCaptureSurface(realW, realH, dpi);
                 if (readLatestFrame()) {
@@ -470,11 +473,24 @@ public class OverlayBotService extends Service {
         }
 
         float aspect = Math.max(realW, realH) / (float) Math.max(1, Math.min(realW, realH));
+        if (!cfg.botEnabled) {
+            // Passive radar mode: temporarily preview what brain & A* see without touching joysticks!
+            cfg.botEnabled = true;
+            ShellyBrain.Decision preview = brain.decide(obs, cfg, aspect, now);
+            cfg.botEnabled = false;
+            cfg.liveStatus = "Готова (Радар)";
+            if (radarView != null) {
+                radarView.updateTelemetry(obs, preview, pylaDetector.getStatusText(), false);
+            }
+            refreshUiLabels();
+            return;
+        }
+
         ShellyBrain.Decision decision = brain.decide(obs, cfg, aspect, now);
         cfg.liveStatus = decision.status;
 
         if (radarView != null) {
-            radarView.updateTelemetry(obs, decision);
+            radarView.updateTelemetry(obs, decision, pylaDetector.getStatusText(), true);
         }
 
         acc.applyDecision(decision, realW, realH, cfg);
@@ -584,6 +600,11 @@ public class OverlayBotService extends Service {
     }
 
     private void removeRadarOverlay() {
+        BotConfig cfg = BotConfig.get();
+        cfg.radarHudNx0 = -1f;
+        cfg.radarHudNy0 = -1f;
+        cfg.radarHudNx1 = -1f;
+        cfg.radarHudNy1 = -1f;
         if (radarView != null && windowManager != null) {
             try { windowManager.removeView(radarView); } catch (Throwable ignored) {}
             radarView = null;

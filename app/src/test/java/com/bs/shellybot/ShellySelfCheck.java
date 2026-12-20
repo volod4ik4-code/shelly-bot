@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v4.1 PylaAI ONNX + A* SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v4.2 PylaAI ONNX + RADAR HUD SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -533,6 +533,23 @@ public final class ShellySelfCheck {
         TextMapEngine.PathStep psW = eng.findPath(st, 1, 0, 0, 2.22f);
         assertTrue(psW.found && psW.dirY < -0.25f,
                 "A* must route around '~' water to reach bush!");
+
+        // Verify radar telemetry HUD box mask prevents any false crimson enemy/bush inside the telemetry panel!
+        BotConfig hudCfg = new BotConfig();
+        hudCfg.showRadar = true;
+        hudCfg.radarHudNx0 = 0.01f;
+        hudCfg.radarHudNy0 = 0.11f;
+        hudCfg.radarHudNx1 = 0.46f;
+        hudCfg.radarHudNy1 = 0.62f;
+        int[] hudFrame = new int[320 * 144];
+        Arrays.fill(hudFrame, 0xFF422C4E);
+        fillRect(hudFrame, 320, 144, 0.48f, 0.40f, 0.52f, 0.42f, 0xFF59FF39);
+        // Bright crimson & green pixels inside radar telemetry box MUST be ignored!
+        fillRect(hudFrame, 320, 144, 0.08f, 0.22f, 0.16f, 0.235f, 0xFFE51025);
+        fillRect(hudFrame, 320, 144, 0.08f, 0.30f, 0.20f, 0.42f, 0xFF33BD32);
+        ShellyVision.Observation hudObs = new ShellyVision().analyze(hudFrame, 320, 144, hudCfg);
+        assertTrue(!hudObs.hasEnemy && !hudObs.hasBush,
+                "Radar telemetry panel bounds must be completely masked out from enemy & bush scans!");
     }
 
     private static void testPylaOnnxNeuralEngineOnRealFrames() throws Exception {
