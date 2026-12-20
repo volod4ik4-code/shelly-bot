@@ -31,6 +31,9 @@ public final class BotConfig {
     public volatile boolean autoHyper = true;
     public volatile boolean autoPlayAgain = true;
     public volatile boolean showRadar = false;
+    public volatile boolean showAsciiMap = true;
+    public volatile boolean useCustomScript = false;
+    public volatile String customScriptText = "";
     public volatile boolean highDodge = true;
     public volatile boolean aimSwipe = true;
     public volatile boolean onlyShowInGame = false;
@@ -129,6 +132,9 @@ public final class BotConfig {
         autoHyper = sp.getBoolean("autoHyper", true);
         autoPlayAgain = sp.getBoolean("autoPlayAgain_v2", true);
         showRadar = sp.getBoolean("showRadar", false);
+        showAsciiMap = sp.getBoolean("showAsciiMap", true);
+        useCustomScript = sp.getBoolean("useCustomScript", false);
+        customScriptText = sp.getString("customScriptText", "");
         highDodge = sp.getBoolean("highDodge", true);
         aimSwipe = sp.getBoolean("aimSwipe", true);
         onlyShowInGame = sp.getBoolean("onlyShowInGame", false);
@@ -153,6 +159,9 @@ public final class BotConfig {
                 .putBoolean("autoHyper", autoHyper)
                 .putBoolean("autoPlayAgain_v2", autoPlayAgain)
                 .putBoolean("showRadar", showRadar)
+                .putBoolean("showAsciiMap", showAsciiMap)
+                .putBoolean("useCustomScript", useCustomScript)
+                .putString("customScriptText", customScriptText == null ? "" : customScriptText)
                 .putBoolean("highDodge", highDodge)
                 .putBoolean("aimSwipe", aimSwipe)
                 .putBoolean("onlyShowInGame", onlyShowInGame)

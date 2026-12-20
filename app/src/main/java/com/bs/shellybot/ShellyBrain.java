@@ -51,6 +51,10 @@ public final class ShellyBrain {
         }
     }
 
+    private final TextMapEngine pathfinder = new TextMapEngine();
+    private String cachedScriptSource = null;
+    private java.util.List<BotScriptEngine.Rule> cachedRules = null;
+
     private float virtualAmmo = 3.0f;
     private long lastTickMs = 0L;
     private long lastFireMs = 0L;
@@ -216,6 +220,10 @@ public final class ShellyBrain {
         boolean hyperActive = nowMs < hyperActiveUntilMs;
         boolean gadgetActive = nowMs < gadgetActiveUntilMs;
 
+        if (cfg.useCustomScript && cfg.customScriptText != null && !cfg.customScriptText.trim().isEmpty()) {
+            return decideWithTextScript(obs, cfg, aspect, hyperActive, gadgetActive, sittingInBush, spammingCloseBox, nowMs, d);
+        }
+
         float mx;
         float my;
         String stateLabel;
@@ -269,9 +277,10 @@ public final class ShellyBrain {
             my = d.moveY;
         }
 
-        // 1. Impassable blue water & green acid river shoreline sliding (deflects tangentially instead of ping-ponging!)
+        // 1. Impassable blue water & green acid river shoreline sliding (skip when A* already routed around '~' on the text map!)
+        boolean aStarGuided = obs.scene != null && obs.scene.calibrated && obs.scene.lastPathLen > 0;
         double watMag = Math.hypot(obs.waterPushX, obs.waterPushY);
-        if (!spammingCloseBox && !sittingInBush && !obs.inPoisonGas && watMag > 0.06f) {
+        if (!spammingCloseBox && !sittingInBush && !aStarGuided && !obs.inPoisonGas && watMag > 0.06f) {
             float wx = obs.waterPushX * aspect;
             float wy = obs.waterPushY;
             float wLen = Math.max(0.001f, (float) Math.hypot(wx, wy));
@@ -299,7 +308,7 @@ public final class ShellyBrain {
             }
         }
 
-        // 2. Poison gas escape (urgent gas overrides everything; mild distant gas ignored while finishing a box or sitting in bush)
+        // 2. Poison gas escape (urgent gas overrides everything; mild distant gas ignored while A* routes around walls or sitting in bush)
         double hazMag = Math.hypot(obs.hazardPushX, obs.hazardPushY);
         if (obs.inPoisonGas || hazMag > (sittingInBush ? 0.58f : 0.45f)) {
             mx = (obs.hazardPushX * aspect) * 1.65f + mx * 0.20f;
@@ -307,7 +316,7 @@ public final class ShellyBrain {
             d.longHoldMove = true;
             d.afkMicroNudge = false;
             stateLabel = "Вихід із газу!";
-        } else if (!spammingCloseBox && !sittingInBush && hazMag > 0.08f) {
+        } else if (!spammingCloseBox && !sittingInBush && !aStarGuided && hazMag > 0.08f) {
             mx = mx * 0.65f + (obs.hazardPushX * aspect) * 0.95f;
             my = my * 0.65f + obs.hazardPushY * 0.95f;
             if (!obs.hasEnemy && !obs.hasPowerBox) stateLabel = "Обхід газу";
@@ -371,8 +380,18 @@ public final class ShellyBrain {
             ex /= len;
             ey /= len;
 
-            // Drive all the way into <=0.28 point-blank ring so all 5 shells (3400) & 9 Super shells (6480) hit!
+            // Drive all the way into <=0.28 point-blank ring; route via A* around walls/water when >0.36 or blocked!
             if (obs.enemyRange > 0.28f) {
+                if (obs.scene != null && obs.scene.calibrated && (!obs.scene.enemyLos || obs.enemyRange > 0.42f)) {
+                    TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 2,
+                            obs.scene.nxToGx(obs.enemyX), obs.scene.nyToGy(obs.enemyY), aspect);
+                    if (ps.found) {
+                        out.moveX = ps.dirX;
+                        out.moveY = ps.dirY;
+                        out.longHoldMove = false;
+                        return obs.superReady ? "A* врив під Ульту!" : "A* обхід до цілі";
+                    }
+                }
                 float weave = (cfg.highDodge && !hyperActive && obs.enemyRange > 0.45f ? 0.34f : 0.16f) * strafeSign;
                 out.moveX = ex - ey * weave;
                 out.moveY = ey + ex * weave;
@@ -499,6 +518,17 @@ public final class ShellyBrain {
             return "😴 АФК у кущах";
         }
         lastAfkNudgeMs = nowMs;
+        // Prefer A* pathfinding on the ASCII text map to reach an actually reachable '*' bush around walls/water!
+        if (obs.scene != null && obs.scene.calibrated) {
+            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 1, 0, 0, aspect);
+            if (ps.found) {
+                out.moveX = ps.dirX;
+                out.moveY = ps.dirY;
+                out.longHoldMove = false;
+                out.closeCombatMove = ps.steps <= 4;
+                return "A* у кущ (АФК)";
+            }
+        }
         if (obs.hasBush) {
             out.moveX = obs.bushDx * aspect;
             out.moveY = obs.bushDy;
@@ -507,7 +537,16 @@ public final class ShellyBrain {
             out.closeCombatMove = obs.bushRange < 0.50f;
             return "Шукаю кущі (АФК)";
         }
-        // If no bush visible and near map edge, walk straight toward map interior where Showdown bushes actually spawn!
+        // If no bush visible, route via A* through open corridors toward map center (never hug border walls!)
+        if (obs.scene != null && obs.scene.calibrated) {
+            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 3, TextMapEngine.GW / 2, TextMapEngine.GH / 2, aspect);
+            if (ps.found) {
+                out.moveX = ps.dirX;
+                out.moveY = ps.dirY;
+                out.longHoldMove = false;
+                return "A* до центру (АФК)";
+            }
+        }
         float offX = 0.50f - obs.selfX;
         float offY = 0.50f - obs.selfY;
         if (Math.abs(offX) > 0.045f || Math.abs(offY) > 0.045f) {
@@ -529,6 +568,16 @@ public final class ShellyBrain {
         by /= len;
         // Stop holding movement once comfortably point-blank (<=0.44) so rapid attack-spam fires unblocked!
         if (obs.boxRange > 0.44f) {
+            if (obs.scene != null && obs.scene.calibrated) {
+                TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 2,
+                        obs.scene.nxToGx(obs.boxX), obs.scene.nyToGy(obs.boxY), aspect);
+                if (ps.found) {
+                    out.moveX = ps.dirX;
+                    out.moveY = ps.dirY;
+                    out.longHoldMove = false;
+                    return "A* до банки 🟩";
+                }
+            }
             out.moveX = bx;
             out.moveY = by;
             out.longHoldMove = obs.boxRange > 0.62f;
@@ -669,6 +718,13 @@ public final class ShellyBrain {
         }
 
         // 4. BUCKSHOT DAMAGE-FALLOFF DISCIPLINE:
+        // Never waste normal shells shooting into a solid '#' wall detected on the ASCII text map!
+        boolean wallBlockingShot = obs.scene != null && obs.scene.calibrated
+                && !obs.scene.enemyLos && obs.enemyRange > 0.30f;
+        if (wallBlockingShot) {
+            return;
+        }
+
         // Case A: Point-blank kill zone (<=0.45 -> 3400 dmg per shot!): ALWAYS UNLOAD UNCONDITIONALLY (never block on ammo misread!)
         if (obs.enemyRange <= KILL_ZONE_RANGE) {
             d.fireAttack = true;
@@ -762,9 +818,153 @@ public final class ShellyBrain {
             vx += offX * aspect * 2.2f;
             vy += offY * 2.2f;
         }
+        // Route exploration through open corridors on the ASCII text map instead of ramming walls/water!
+        if (obs.scene != null && obs.scene.calibrated) {
+            float vLen = Math.max(0.001f, (float) Math.hypot(vx, vy));
+            int tx = Math.max(2, Math.min(TextMapEngine.GW - 3,
+                    obs.scene.selfGx + Math.round((vx / vLen) * 9f)));
+            int ty = Math.max(1, Math.min(TextMapEngine.GH - 2,
+                    obs.scene.selfGy + Math.round((vy / vLen) * 5f)));
+            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 3, tx, ty, aspect);
+            if (ps.found) {
+                out.moveX = ps.dirX;
+                out.moveY = ps.dirY;
+                out.longHoldMove = false;
+                return;
+            }
+        }
         out.moveX = vx;
         out.moveY = vy;
         out.longHoldMove = true;
+    }
+
+    private Decision decideWithTextScript(ShellyVision.Observation obs, BotConfig cfg, float aspect,
+                                          boolean hyperActive, boolean gadgetActive,
+                                          boolean sittingInBush, boolean spammingCloseBox,
+                                          long nowMs, Decision d) {
+        if (!cfg.customScriptText.equals(cachedScriptSource) || cachedRules == null) {
+            cachedScriptSource = cfg.customScriptText;
+            cachedRules = BotScriptEngine.parse(cfg.customScriptText);
+        }
+        int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
+        BotScriptEngine.ScriptOutput so = BotScriptEngine.evaluate(
+                cachedRules, obs, sittingInBush, spammingCloseBox, liveAmmo);
+
+        float mx = 0f;
+        float my = 0f;
+        String act = so.moveAction == null ? "" : so.moveAction;
+        if ("flee_gas".equals(act)) {
+            mx = obs.hazardPushX * aspect;
+            my = obs.hazardPushY;
+            d.longHoldMove = true;
+            d.status = "📜 Вихід із газу!";
+        } else if ("wait_bush".equals(act) || "wait".equals(act)) {
+            if (lastAfkNudgeMs == 0L) lastAfkNudgeMs = nowMs;
+            if ((nowMs - lastAfkNudgeMs) >= 11000L) {
+                lastAfkNudgeMs = nowMs;
+                afkNudgeSign = -afkNudgeSign;
+                mx = (float) afkNudgeSign;
+                d.afkMicroNudge = true;
+                d.status = "📜 Анти-кік";
+            } else {
+                d.status = "📜 Чекаю в кущах";
+            }
+        } else if ("spam_box".equals(act)) {
+            if (obs.hasPowerBox && obs.boxRange > 0.44f) {
+                applyPowerBoxFarmMove(obs, aspect, d);
+                mx = d.moveX;
+                my = d.moveY;
+            }
+            d.spamAttack = true;
+            d.fireAttack = true;
+            d.autoTapAim = true;
+            lastFireMs = nowMs;
+            d.status = "📜 Спам банки!";
+        } else if ("path_bush".equals(act)) {
+            if (obs.scene != null && obs.scene.calibrated) {
+                TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 1, 0, 0, aspect);
+                if (ps.found) {
+                    mx = ps.dirX;
+                    my = ps.dirY;
+                    d.closeCombatMove = ps.steps <= 4;
+                }
+            }
+            if (mx == 0f && my == 0f && obs.hasBush) {
+                mx = obs.bushDx * aspect;
+                my = obs.bushDy;
+            }
+            d.status = "📜 A* у кущ";
+        } else if ("path_box".equals(act) && obs.hasPowerBox) {
+            applyPowerBoxFarmMove(obs, aspect, d);
+            mx = d.moveX;
+            my = d.moveY;
+            d.status = "📜 A* до банки";
+        } else if (("path_enemy".equals(act) || "rush_enemy".equals(act) || "orbit_enemy".equals(act)) && obs.hasEnemy) {
+            computeRushMove(obs, cfg, aspect, hyperActive, nowMs, d);
+            mx = d.moveX;
+            my = d.moveY;
+            d.closeCombatMove = obs.enemyRange <= 0.55f;
+            d.status = "📜 A* атака";
+        } else if ("flee_enemy".equals(act) && obs.hasEnemy) {
+            setRetreatVector(obs, aspect, d);
+            mx = d.moveX;
+            my = d.moveY;
+            d.status = "📜 Відхід";
+        } else if ("path_center".equals(act)) {
+            if (obs.scene != null && obs.scene.calibrated) {
+                TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 3, TextMapEngine.GW / 2, TextMapEngine.GH / 2, aspect);
+                if (ps.found) { mx = ps.dirX; my = ps.dirY; }
+            }
+            if (mx == 0f && my == 0f) {
+                mx = (0.50f - obs.selfX) * aspect;
+                my = 0.50f - obs.selfY;
+            }
+            d.status = "📜 A* до центру";
+        } else {
+            setCommittedMapRoam(obs, aspect, nowMs, d);
+            mx = d.moveX;
+            my = d.moveY;
+            d.status = "📜 A* пошук";
+        }
+
+        float mag = (float) Math.hypot(mx, my);
+        if (mag > 0.08f) {
+            d.moveX = mx / mag;
+            d.moveY = my / mag;
+            lastMoveX = d.moveX;
+            lastMoveY = d.moveY;
+            commandedMoveLastTick = true;
+        } else {
+            d.moveX = 0f;
+            d.moveY = 0f;
+            commandedMoveLastTick = false;
+        }
+
+        if (obs.hasEnemy && (so.wantHyper || so.wantGadget || so.wantSuper || so.wantAttack)) {
+            float leadDx = (obs.enemyDx + obs.enemyVelX * 1.5f) * aspect;
+            float leadDy = (obs.enemyDy + obs.enemyVelY * 1.5f);
+            float am = (float) Math.hypot(leadDx, leadDy);
+            d.aimDx = am > 0.001f ? leadDx / am : 1f;
+            d.aimDy = am > 0.001f ? leadDy / am : 0f;
+            d.autoTapAim = !cfg.aimSwipe || obs.enemyRange <= 0.52f;
+            if (so.wantHyper && cfg.autoHyper && obs.hyperReady && (nowMs - lastHyperMs) > 4500L) {
+                d.tapHyper = true;
+                lastHyperMs = nowMs;
+                hyperActiveUntilMs = nowMs + 5000L;
+            } else if (so.wantGadget && cfg.autoGadget && obs.gadgetReady && (nowMs - lastGadgetMs) > 6500L) {
+                d.tapGadget = true;
+                lastGadgetMs = nowMs;
+                gadgetActiveUntilMs = nowMs + 5000L;
+            } else if (so.wantSuper && cfg.autoSuper && obs.superReady && (nowMs - lastFireMs) >= 190L) {
+                d.fireSuper = true;
+                lastFireMs = nowMs;
+            } else if (so.wantAttack && (nowMs - lastFireMs) >= 190L) {
+                d.fireAttack = true;
+                virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
+                lastFireMs = nowMs;
+            }
+        }
+        return d;
     }
 
     private Decision decideBlindFallback(BotConfig cfg, long nowMs) {

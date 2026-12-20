@@ -76,8 +76,10 @@ public final class ShellyVision {
         public float waterPushY;
         public float arenaMotion;
         public boolean cameraMoved = true;
+        public TextMapEngine.SceneText scene;
     }
 
+    private final TextMapEngine textMapEngine = new TextMapEngine();
     private final int[] prevProj = new int[GRID_W * GRID_H];
     private final int[] prevLuma = new int[GRID_W * GRID_H];
     private final int[] currLuma = new int[GRID_W * GRID_H];
@@ -470,6 +472,10 @@ public final class ShellyVision {
         boolean hasVisibleScreen = sampleTotal > 0 && (arenaToneCount / (float) sampleTotal) > 0.20f;
         obs.inMatch = !isBlackLoading && !obs.hasLobbyPlayBtn && !obs.hasExitBtn && hasVisibleScreen;
 
+        if (obs.inMatch) {
+            obs.scene = textMapEngine.build(argb, width, height, obs, cfg);
+        }
+
         return obs;
     }
 
@@ -681,7 +687,7 @@ public final class ShellyVision {
     // Multi-theme Brawl Stars Showdown bush classifier:
     // Covers classic green grass, spooky/mortuary teal bushes, desert golden-yellow/olive bushes,
     // and 50%-transparent faded bushes when Shelly stands inside them.
-    private static boolean isBushPixel(int r, int g, int b, boolean allowFaded) {
+    static boolean isBushPixel(int r, int g, int b, boolean allowFaded) {
         // Never treat neon-green acid rivers or pastel mint poison gas as bushes
         if (g > 185 && r < 72 && b > 35 && b < 115 && (g - r) > 130 && (g - b) > 95) return false;
         if (g > 205 && r > 118 && r < 198 && b > 105 && b < 178 && (g - r) > 42 && (g - b) > 52) return false;

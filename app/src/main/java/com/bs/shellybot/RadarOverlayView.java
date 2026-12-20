@@ -16,7 +16,10 @@ public final class RadarOverlayView extends View {
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint outerConePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint killZonePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pathPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint asciiBgPaint = new Paint();
+    private final Paint asciiTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF coneRect = new RectF();
 
     private ShellyVision.Observation obs;
@@ -38,6 +41,17 @@ public final class RadarOverlayView extends View {
 
         textPaint.setColor(0xEE00E5FF);
         textPaint.setTextSize(24f);
+
+        pathPaint.setStyle(Paint.Style.STROKE);
+        pathPaint.setStrokeWidth(4.0f);
+        pathPaint.setColor(0xEE69F0AE);
+
+        asciiBgPaint.setStyle(Paint.Style.FILL);
+        asciiBgPaint.setColor(0xB80E0B1A);
+
+        asciiTextPaint.setColor(0xEE80D8FF);
+        asciiTextPaint.setTypeface(android.graphics.Typeface.MONOSPACE);
+        asciiTextPaint.setTextSize(15f);
     }
 
     public void updateTelemetry(ShellyVision.Observation obs, ShellyBrain.Decision dec) {
@@ -73,6 +87,36 @@ public final class RadarOverlayView extends View {
         canvas.drawOval(coneRect, killZonePaint);
 
         canvas.drawCircle(sx, sy, 12f, strokePaint);
+
+        // Draw live A* path on the arena + compact live ASCII Text Map in top-left corner
+        if (o.scene != null && o.scene.calibrated) {
+            if (o.scene.lastPathLen > 0) {
+                float px = sx;
+                float py = sy;
+                for (int i = 0; i < o.scene.lastPathLen; i++) {
+                    int idx = o.scene.lastPath[i];
+                    float nx = o.scene.cellCenterNx(idx % TextMapEngine.GW) * w;
+                    float ny = o.scene.cellCenterNy(idx / TextMapEngine.GW) * h;
+                    canvas.drawLine(px, py, nx, ny, pathPaint);
+                    px = nx;
+                    py = ny;
+                }
+                canvas.drawCircle(px, py, 9f, pathPaint);
+            }
+            if (BotConfig.get().showAsciiMap) {
+                float boxX = 14f;
+                float boxY = h * 0.13f;
+                float lineH = 16f;
+                float boxW = TextMapEngine.GW * 9.2f + 16f;
+                float boxH = TextMapEngine.GH * lineH + 28f;
+                canvas.drawRoundRect(boxX, boxY, boxX + boxW, boxY + boxH, 10f, 10f, asciiBgPaint);
+                canvas.drawText("TEXT MAP (# стіна ~ вода * кущ @ ти)", boxX + 8f, boxY + 16f, asciiTextPaint);
+                for (int gy = 0; gy < TextMapEngine.GH; gy++) {
+                    String row = new String(o.scene.grid, gy * TextMapEngine.GW, TextMapEngine.GW);
+                    canvas.drawText(row, boxX + 8f, boxY + 32f + gy * lineH, asciiTextPaint);
+                }
+            }
+        }
 
         if (d != null && d.active && Math.hypot(d.moveX, d.moveY) > 0.08f) {
             canvas.drawLine(sx, sy, sx + d.moveX * 95f, sy + d.moveY * 95f, strokePaint);

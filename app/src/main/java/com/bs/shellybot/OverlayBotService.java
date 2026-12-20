@@ -839,13 +839,34 @@ public class OverlayBotService extends Service {
                     }
                 }));
 
-        body.addView(makeSwitch("👁 Радар зору бота (лінії цілі)", cfg.showRadar,
+        body.addView(makeSwitch("👁 Радар зору + A* шлях + ASCII-карта", cfg.showRadar,
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override
                     public void onCheckedChanged(CompoundButton b, boolean checked) {
                         cfg.showRadar = checked;
                         cfg.save(OverlayBotService.this);
                         syncRadarOverlay();
+                    }
+                }));
+
+        body.addView(makeSwitch("🗺 Показувати текстову ASCII-карту", cfg.showAsciiMap,
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        cfg.showAsciiMap = checked;
+                        cfg.save(OverlayBotService.this);
+                    }
+                }));
+
+        body.addView(makeSwitch("📜 Свій текстовий скрипт (з додатку)", cfg.useCustomScript,
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        cfg.useCustomScript = checked;
+                        if (checked && (cfg.customScriptText == null || cfg.customScriptText.trim().isEmpty())) {
+                            cfg.customScriptText = BotScriptEngine.getDefaultScript(cfg.mode);
+                        }
+                        cfg.save(OverlayBotService.this);
                     }
                 }));
 

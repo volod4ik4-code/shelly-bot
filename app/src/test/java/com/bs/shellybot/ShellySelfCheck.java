@@ -21,7 +21,8 @@ public final class ShellySelfCheck {
         testSecondVideoAndAfkMode();
         testPointBlankRapidFireBoxSpamAndObstacleAvoidance();
         testMultiThemeBushAndInBushDetection();
-        System.out.println("ALL SHELLY v2.5 SHOWDOWN PRO SELF-CHECKS PASSED");
+        testTextMapAStarAndScriptEngine();
+        System.out.println("ALL SHELLY v3.0 TEXT-MAP + A* SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -477,6 +478,81 @@ public final class ShellySelfCheck {
         assertTrue(dStay.moveX == 0f && dStay.moveY == 0f,
                 "AFK inside bush must NOT be dragged out by nearby water, mild distant gas, or stray threat; move=("
                         + dStay.moveX + "," + dStay.moveY + ") st=" + dStay.status);
+    }
+
+    private static void testTextMapAStarAndScriptEngine() throws Exception {
+        // 1. Real frame f_016 (wall directly below Shelly, open corridor upward, bush inside arena):
+        //    TextMap must calibrate dark purple floor, mark bottom wall as '#', and A* for AFK must route UP (dirY < 0), NOT into wall!
+        File f16 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run2_frames/f_016.jpg");
+        if (f16.exists()) {
+            BotConfig afkCfg = new BotConfig();
+            afkCfg.botEnabled = true;
+            afkCfg.mode = BotConfig.Mode.AFK;
+            ShellyVision.Observation o16 = analyzeImageFile(new ShellyVision(), f16, afkCfg);
+            assertTrue(o16.scene != null && o16.scene.calibrated, "f_016: TextMap must auto-calibrate floor around feet");
+            // Directly below Shelly in f_016 is a solid purple wall '#'
+            assertTrue(o16.scene.at(o16.scene.selfGx, Math.min(TextMapEngine.GH - 1, o16.scene.selfGy + 2)) == '#',
+                    "f_016: solid wall directly below Shelly must be '#' on ASCII text map");
+            ShellyBrain.Decision d16 = new ShellyBrain().decide(o16, afkCfg, 1280f / 576f, 1000L);
+            assertTrue(d16.moveY < 0.1f,
+                    "f_016 AFK A* must route UP out of wall pocket, not down into wall; move=(" + d16.moveX + "," + d16.moveY + ") st=" + d16.status);
+        }
+
+        // 2. Synthetic ASCII map A* around a solid '#' wall + LOS check ('#' blocks shot, '~' water does NOT!)
+        TextMapEngine eng = new TextMapEngine();
+        TextMapEngine.SceneText st = new TextMapEngine.SceneText();
+        Arrays.fill(st.grid, '.');
+        st.calibrated = true;
+        st.selfGx = 6;
+        st.selfGy = 7;
+        st.grid[7 * TextMapEngine.GW + 6] = '@';
+        // Vertical wall at gx=10 from gy=4..13 (leaving gap ONLY at gy=0..3 above!)
+        for (int gy = 4; gy < TextMapEngine.GH; gy++) {
+            st.grid[gy * TextMapEngine.GW + 10] = '#';
+            st.grid[gy * TextMapEngine.GW + 11] = '#';
+        }
+        // Bush cluster on the other side of the wall at gx=14..15, gy=7..8
+        st.grid[7 * TextMapEngine.GW + 14] = '*';
+        st.grid[7 * TextMapEngine.GW + 15] = '*';
+        st.grid[8 * TextMapEngine.GW + 14] = '*';
+
+        assertTrue(!TextMapEngine.hasLineOfSight(st, 6, 7, 14, 7),
+                "Solid '#' wall between (6,7) and (14,7) must block line-of-sight!");
+        TextMapEngine.PathStep ps = eng.findPath(st, 1, 0, 0, 2.22f);
+        assertTrue(ps.found && ps.dirY < -0.25f,
+                "A* must route UP around '#' wall gap to reach bush '*' behind wall; found=" + ps.found + " dir=(" + ps.dirX + "," + ps.dirY + ")");
+
+        // Replace wall with water '~' -> shots MUST pass over water (LOS=true), while A* still routes around water!
+        for (int gy = 4; gy < TextMapEngine.GH; gy++) {
+            st.grid[gy * TextMapEngine.GW + 10] = '~';
+            st.grid[gy * TextMapEngine.GW + 11] = '~';
+        }
+        assertTrue(TextMapEngine.hasLineOfSight(st, 6, 7, 14, 7),
+                "Water '~' must NOT block Shelly's shotgun line-of-sight!");
+        TextMapEngine.PathStep psW = eng.findPath(st, 1, 0, 0, 2.22f);
+        assertTrue(psW.found && psW.dirY < -0.25f,
+                "A* must route around '~' water to reach bush!");
+
+        // 3. Text Script Engine: custom script parses and drives ShellyBrain decisions cleanly
+        BotConfig scCfg = new BotConfig();
+        scCfg.botEnabled = true;
+        scCfg.useCustomScript = true;
+        scCfg.customScriptText = BotScriptEngine.getDefaultScript(BotConfig.Mode.AFK);
+        ShellyBrain scBrain = new ShellyBrain();
+
+        ShellyVision.Observation scObs = new ShellyVision.Observation();
+        scObs.inMatch = true;
+        scObs.inBush = true;
+        ShellyBrain.Decision dWait = scBrain.decide(scObs, scCfg, 2.22f, 2000L);
+        assertTrue(dWait.moveX == 0f && dWait.moveY == 0f && !dWait.fireAttack,
+                "AFK text script inside bush must wait still; st=" + dWait.status);
+
+        scObs.hasEnemy = true;
+        scObs.enemyDx = 0.08f;
+        scObs.enemyRange = 0.35f;
+        scObs.superReady = true;
+        ShellyBrain.Decision dAmbush = scBrain.decide(scObs, scCfg, 2.22f, 2500L);
+        assertTrue(dAmbush.fireSuper, "AFK text script must fire Super when enemy enters <=45 range with LOS!");
     }
 
     private static ShellyVision.Observation analyzeImageFile(ShellyVision vision, File file, BotConfig cfg) throws Exception {

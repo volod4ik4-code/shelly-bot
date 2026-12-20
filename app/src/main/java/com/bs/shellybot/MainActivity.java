@@ -223,6 +223,77 @@ public class MainActivity extends Activity {
         cardUpd.addView(checkNowBtn);
         root.addView(cardUpd);
 
+        // --- Text Script Editor Card (ASCII TextMap + A* Rules) ---
+        LinearLayout cardScript = makeCard();
+        makeCardTitle(cardScript, "📜 Текстовий скрипт бота (ASCII-карта + A*)");
+
+        TextView scriptHint = new TextView(this);
+        scriptHint.setText("Правила: IF <умова> [AND <умова>] -> <дія>. Умови: gas_near, in_bush, has_bush, has_enemy, no_enemy_near, has_box, los, super_ready, enemy_dist <= 45, box_dist <= 56, ammo >= 2, hp < 35. Дії: flee_gas, super, attack, spam_box, path_bush, path_box, path_enemy, path_center, wait_bush.");
+        scriptHint.setTextColor(0xFFB0BEC5);
+        scriptHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        scriptHint.setPadding(0, 0, 0, dp(6));
+        cardScript.addView(scriptHint);
+
+        CheckBox useScriptCb = new CheckBox(this);
+        useScriptCb.setText("Увімкнути свій текстовий скрипт замість вбудованого");
+        useScriptCb.setTextColor(0xFFEDE7F6);
+        useScriptCb.setChecked(cfg.useCustomScript);
+        useScriptCb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                BotConfig c = BotConfig.get();
+                c.useCustomScript = isChecked;
+                if (isChecked && (c.customScriptText == null || c.customScriptText.trim().isEmpty())) {
+                    c.customScriptText = BotScriptEngine.getDefaultScript(c.mode);
+                }
+                c.save(MainActivity.this);
+            }
+        });
+        cardScript.addView(useScriptCb);
+
+        final EditText scriptEt = new EditText(this);
+        scriptEt.setText((cfg.customScriptText == null || cfg.customScriptText.trim().isEmpty())
+                ? BotScriptEngine.getDefaultScript(cfg.mode)
+                : cfg.customScriptText);
+        scriptEt.setTextColor(0xFF80D8FF);
+        scriptEt.setTypeface(Typeface.MONOSPACE);
+        scriptEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        scriptEt.setMinLines(6);
+        scriptEt.setMaxLines(12);
+        scriptEt.setGravity(Gravity.TOP | Gravity.START);
+        scriptEt.setBackground(roundRect(0xFF141024, 0xFF5E35B1, dp(1), dp(8)));
+        scriptEt.setPadding(dp(8), dp(8), dp(8), dp(8));
+        scriptEt.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                BotConfig c = BotConfig.get();
+                c.customScriptText = s.toString();
+                c.save(MainActivity.this);
+            }
+        });
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        scLp.topMargin = dp(4);
+        scLp.bottomMargin = dp(6);
+        cardScript.addView(scriptEt, scLp);
+
+        cardScript.addView(makeButton("Завантажити шаблон для поточного режиму", 0xFF3949AB, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                BotConfig c = BotConfig.get();
+                String def = BotScriptEngine.getDefaultScript(c.mode);
+                scriptEt.setText(def);
+                c.customScriptText = def;
+                c.save(MainActivity.this);
+                Toast.makeText(MainActivity.this, "Шаблон для " + c.mode.name() + " завантажено", Toast.LENGTH_SHORT).show();
+            }
+        }));
+        root.addView(cardScript);
+
         // --- Optional Game Package Filter Card ---
         LinearLayout card4 = makeCard();
         makeCardTitle(card4, "Видимість верхньої кнопки");
