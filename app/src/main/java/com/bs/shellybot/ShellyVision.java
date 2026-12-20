@@ -704,39 +704,27 @@ public final class ShellyVision {
         }
 
         if (run < minRun) {
-            if (tanWoodHits >= 12) {
+            int darkRight = 0;
+            int row = y * w;
+            for (int dx = 2; dx <= 10; dx++) {
+                int px = clampInt(cx + dx, 0, w - 1);
+                int c = argb[row + px];
+                int luma = (((c >> 16) & 0xFF) * 77 + ((c >> 8) & 0xFF) * 150 + (c & 0xFF) * 29) >> 8;
+                if (luma < 68) darkRight++;
+            }
+            // Low-HP Power Cube crate (e.g. "1020") MUST have white HP digits above AND dark empty HP bar frame to the right;
+            // rejects plain wooden wall crates that have no HP bar!
+            if (tanWoodHits >= 12 && whiteAboveBar >= 2 && darkRight >= 3) {
                 float boxCenterNx = Math.min(0.95f, (cx + 4f) / w);
                 recordPowerBoxCandidate(obs, boxCenterNx, y / (float) h);
                 return currentBestEnemyRange;
             }
             // Also detect low-HP enemy brawlers (2..4px red left sliver + dark empty HP bar right + white digits above)
-            if (run >= 2 && nearRed <= 2 && vRed <= 2 && farAboveRed == 0 && farBelowRed == 0) {
-                int darkRight = 0;
-                int row = y * w;
-                for (int dx = 2; dx <= 10; dx++) {
-                    int px = clampInt(cx + dx, 0, w - 1);
-                    int c = argb[row + px];
-                    int luma = (((c >> 16) & 0xFF) * 77 + ((c >> 8) & 0xFF) * 150 + (c & 0xFF) * 29) >> 8;
-                    if (luma < 62) darkRight++;
-                }
-                int whiteDigits = 0;
-                for (int dy = -3; dy <= 0; dy++) {
-                    int py = y + dy;
-                    if (py < 0) continue;
-                    int r2 = py * w;
-                    for (int dx = -2; dx <= 8; dx++) {
-                        int px = clampInt(cx + dx, 0, w - 1);
-                        int c = argb[r2 + px];
-                        if (((c >> 16) & 0xFF) > 185 && ((c >> 8) & 0xFF) > 185 && (c & 0xFF) > 185) {
-                            whiteDigits++;
-                        }
-                    }
-                }
-                if (darkRight >= 4 && whiteDigits >= 3) {
-                    float enCenterNx = Math.min(0.95f, (cx + 4f) / w);
-                    recordEnemyCandidate(obs, enCenterNx, y / (float) h, currentBestEnemyRange);
-                    return obs.hasEnemy ? Math.min(currentBestEnemyRange, obs.enemyRange) : currentBestEnemyRange;
-                }
+            if (run >= 2 && nearRed <= 2 && vRed <= 2 && farAboveRed == 0 && farBelowRed == 0
+                    && darkRight >= 4 && whiteAboveBar >= 3) {
+                float enCenterNx = Math.min(0.95f, (cx + 4f) / w);
+                recordEnemyCandidate(obs, enCenterNx, y / (float) h, currentBestEnemyRange);
+                return obs.hasEnemy ? Math.min(currentBestEnemyRange, obs.enemyRange) : currentBestEnemyRange;
             }
             return currentBestEnemyRange;
         }
@@ -744,7 +732,11 @@ public final class ShellyVision {
         float barNx = cx / (float) w;
         float barNy = y / (float) h;
         if (tanWoodHits >= 11) {
-            recordPowerBoxCandidate(obs, barNx, barNy);
+            // Only real Power Cube crates have bright white HP digits (8500/6000/3060) above their red bar;
+            // plain wooden map wall crates have whiteAboveBar == 0 -> reject completely (neither box nor enemy)!
+            if (whiteAboveBar >= 2) {
+                recordPowerBoxCandidate(obs, barNx, barNy);
+            }
             return currentBestEnemyRange;
         }
 

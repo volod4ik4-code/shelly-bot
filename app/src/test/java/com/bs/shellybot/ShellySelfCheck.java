@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v4.2 PylaAI ONNX + RADAR HUD SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v4.3 PylaAI ONNX + RADAR HUD SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -550,6 +550,16 @@ public final class ShellySelfCheck {
         ShellyVision.Observation hudObs = new ShellyVision().analyze(hudFrame, 320, 144, hudCfg);
         assertTrue(!hudObs.hasEnemy && !hudObs.hasBush,
                 "Radar telemetry panel bounds must be completely masked out from enemy & bush scans!");
+
+        // Plain wooden map wall crate (reddish rim + tan wood, ZERO white HP digits) MUST NOT be detected as Power Cube box!
+        int[] wallCrate = new int[320 * 144];
+        Arrays.fill(wallCrate, 0xFF422C4E);
+        fillRect(wallCrate, 320, 144, 0.48f, 0.40f, 0.52f, 0.42f, 0xFF59FF39);
+        fillRect(wallCrate, 320, 144, 0.60f, 0.41f, 0.635f, 0.422f, 0xFFD02030); // reddish top trim, no white HP digits!
+        fillRect(wallCrate, 320, 144, 0.59f, 0.43f, 0.65f, 0.53f, 0xFFD98738); // plain tan wooden wall box
+        ShellyVision.Observation wcObs = new ShellyVision().analyze(wallCrate, 320, 144, new BotConfig());
+        assertTrue(!wcObs.hasPowerBox && !wcObs.hasEnemy,
+                "Plain wooden wall crate with no white HP digits must NOT be detected as Power Cube box or enemy!");
     }
 
     private static void testPylaOnnxNeuralEngineOnRealFrames() throws Exception {
