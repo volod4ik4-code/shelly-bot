@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v5.9 LIVE-ENEMY-FUSION + MATCHMAKING-GUARD + SINGLE-STREAM XNNPACK SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v6.0 ACCURATE-HP + <50%-HEAL-HOLD SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -751,6 +751,56 @@ public final class ShellySelfCheck {
                 assertTrue(o74.hasEnemy && o74.enemyRange < 0.45f,
                         "v_074: live <1ms point-blank enemy 5900 must beat 900ms stale PylaAI ghost! r=" + o74.enemyRange);
             }
+
+            // 3h. Real bot_run4 v_101 (80% green HP), v_086 (71% green HP), & v_116 (22% red low HP) via live PylaAI fusion!
+            File v101 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run4_frames/v_101.jpg");
+            File v086 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run4_frames/v_086.jpg");
+            File v116 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run4_frames/v_116.jpg");
+            if (v101.exists() && v086.exists() && v116.exists()) {
+                ShellyVision v101Vis = new ShellyVision();
+                ShellyVision.Observation o101 = v101Vis.analyze(loadScaledArgb(v101, 320, 144), 320, 144, cfg);
+                v101Vis.applyPylaResult(o101, pyla.inferSync(loadScaledArgb(v101, 640, 288), 640, 288, 4000L));
+
+                ShellyVision v086Vis = new ShellyVision();
+                ShellyVision.Observation o086 = v086Vis.analyze(loadScaledArgb(v086, 320, 144), 320, 144, cfg);
+                v086Vis.applyPylaResult(o086, pyla.inferSync(loadScaledArgb(v086, 640, 288), 640, 288, 4100L));
+
+                ShellyVision v116Vis = new ShellyVision();
+                ShellyVision.Observation o116 = v116Vis.analyze(loadScaledArgb(v116, 320, 144), 320, 144, cfg);
+                v116Vis.applyPylaResult(o116, pyla.inferSync(loadScaledArgb(v116, 640, 288), 640, 288, 4200L));
+
+                assertTrue(o101.selfHp >= 0.65f, "v_101 (3140 green HP) must read >=65% HP, got " + o101.selfHp);
+                assertTrue(o086.selfHp >= 0.60f, "v_086 (2782 green HP) must read >=60% HP, got " + o086.selfHp);
+                assertTrue(o116.selfHp < 0.45f, "v_116 (844 low red HP) must read <45% HP, got " + o116.selfHp);
+            }
+
+            BotConfig healCfg = new BotConfig();
+            healCfg.botEnabled = true;
+            healCfg.mode = BotConfig.Mode.PYLA_AI;
+            ShellyBrain healBrain = new ShellyBrain();
+            ShellyVision.Observation lowHpOuter = new ShellyVision.Observation();
+            lowHpOuter.inMatch = true;
+            lowHpOuter.hasEnemy = true;
+            lowHpOuter.ammoCount = 3;
+            lowHpOuter.selfHp = 0.42f; // <50% HP!
+            lowHpOuter.enemyDx = 0.245f * 0.65f;
+            lowHpOuter.enemyRange = 0.65f; // 2nd ring (outside 0.45 smallest ring)
+            ShellyBrain.Decision dh1 = healBrain.decide(lowHpOuter, healCfg, 2.22f, 1000L);
+            assertTrue(!dh1.fireAttack && !dh1.fireSuper && !dh1.tapGadget,
+                    "Below 50% HP must NOT shoot enemies in 2nd ring (>0.45) so passive healing triggers!");
+
+            // Inside 1st smallest ring (<=0.45): MUST still shoot for point-blank self-defense!
+            lowHpOuter.enemyDx = 0.245f * 0.35f;
+            lowHpOuter.enemyRange = 0.35f;
+            ShellyBrain.Decision dhClose = healBrain.decide(lowHpOuter, healCfg, 2.22f, 1300L);
+            assertTrue(dhClose.fireAttack, "Below 50% HP must still shoot point-blank enemy inside smallest ring (<=0.45)!");
+
+            // Once HP recovers (>=75%), MUST resume shooting enemies in the 2nd ring!
+            lowHpOuter.selfHp = 0.80f;
+            lowHpOuter.enemyDx = 0.245f * 0.65f;
+            lowHpOuter.enemyRange = 0.65f;
+            ShellyBrain.Decision dhHealed = healBrain.decide(lowHpOuter, healCfg, 2.22f, 1700L);
+            assertTrue(dhHealed.fireAttack, "After HP recovers (>=75%), must resume shooting in 2nd ring!");
 
             // 4. Dropped green Power Cube pickup: Shelly walks straight to cube without wasting ammo!
             ShellyVision.Observation cubeObs = new ShellyVision.Observation();

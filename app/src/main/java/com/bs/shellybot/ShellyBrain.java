@@ -89,6 +89,7 @@ public final class ShellyBrain {
     private long bushHoldUntilMs = 0L;
     private long lastAfkNudgeMs = 0L;
     private int afkNudgeSign = 1;
+    private boolean lowHpHealHold = false;
 
     public Decision decide(ShellyVision.Observation obs, BotConfig cfg, float screenAspect, long nowMs) {
         if (!cfg.botEnabled) {
@@ -157,6 +158,13 @@ public final class ShellyBrain {
         float selfShift = (float) Math.hypot(obs.selfX - prevSelfX, obs.selfY - prevSelfY);
         prevSelfX = obs.selfX;
         prevSelfY = obs.selfY;
+
+        // Low-HP passive healing discipline (<50% HP -> hold fire in outer 2nd ring >45% until HP recovers to >=75%!)
+        if (obs.selfHp < 0.50f) {
+            lowHpHealHold = true;
+        } else if (obs.selfHp >= 0.75f) {
+            lowHpHealHold = false;
+        }
 
         boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
         boolean allowBoxFarm = cfg.mode != BotConfig.Mode.AFK;
@@ -378,6 +386,8 @@ public final class ShellyBrain {
                 stateLabel = obs.enemyRange <= KILL_ZONE_RANGE ? "💥 ВПРИТУЛ (3400)!" :
                         (gadgetActive ? "Снайп-гаджет" : "Чіп на Ульту");
             }
+        } else if (lowHpHealHold && obs.hasEnemy && obs.enemyRange > KILL_ZONE_RANGE && obs.enemyRange <= 1.35f) {
+            stateLabel = "💚 Хіл (<50% ХП, не стріляю)";
         }
         d.status = stateLabel;
         return d;
@@ -774,6 +784,11 @@ public final class ShellyBrain {
         if (!obs.hasEnemy) {
             return;
         }
+        // Below 50% HP (until recovered to >=75%): NEVER shoot enemies in the 2nd outer ring (>45% KILL_ZONE_RANGE)
+        // so Brawl Stars passive HP regen activates! Point-blank (<=45%) self-defense still fires normally.
+        if (lowHpHealHold && obs.enemyRange > KILL_ZONE_RANGE) {
+            return;
+        }
         boolean enemyHittable = obs.scene == null || !obs.scene.calibrated || obs.scene.enemyLos;
         if (!enemyHittable) {
             return;
@@ -860,6 +875,13 @@ public final class ShellyBrain {
     private void evaluateShellyDamageCurveFire(ShellyVision.Observation obs, BotConfig cfg, float aspect,
                                                boolean hyperActive, boolean gadgetActive,
                                                boolean spammingCloseBox, long nowMs, Decision d) {
+        // Low-HP passive healing discipline (<50% HP -> hold fire in outer 2nd ring >45% until HP recovers to >=75%!)
+        if (obs.selfHp < 0.50f) {
+            lowHpHealHold = true;
+        } else if (obs.selfHp >= 0.75f) {
+            lowHpHealHold = false;
+        }
+
         boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
         if (spammingCloseBox) {
             // Almost point-blank to Power Cube box with ZERO enemies in radar -> NONSTOP ATTACK SPAM!
@@ -891,6 +913,11 @@ public final class ShellyBrain {
             }
         }
         if (!obs.hasEnemy) {
+            return;
+        }
+        // Below 50% HP (until recovered to >=75%): hold fire against enemies in the 2nd outer ring (>45% KILL_ZONE_RANGE)
+        // so passive HP regeneration kicks in! Still defend point-blank inside the smallest ring (<=45%).
+        if (lowHpHealHold && obs.enemyRange > KILL_ZONE_RANGE) {
             return;
         }
         // In AMBUSH or AFK mode, never blow cover by firing at distant enemies!

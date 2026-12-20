@@ -114,6 +114,9 @@ public final class ShellyVision {
     private boolean hasPylaSelf = false;
     private float smoothedHp = 0.95f;
     private int lastAmmo = 3;
+    private int[] lastAnalyzedArgb = null;
+    private int lastAnalyzedW = 0;
+    private int lastAnalyzedH = 0;
 
     private boolean hadPrevEnemy = false;
     private float prevEnemyX;
@@ -140,6 +143,9 @@ public final class ShellyVision {
         if (argb == null || width < 32 || height < 32 || argb.length < width * height) {
             return obs;
         }
+        lastAnalyzedArgb = argb;
+        lastAnalyzedW = width;
+        lastAnalyzedH = height;
 
         // 1. Locate Shelly's compact overhead HP bar (healthy neon-green OR damaged yellow/orange under green name)
         // Rejects neon-green acid canals/rivers & orange map crates via local ammo + white-digit signature
@@ -170,7 +176,8 @@ public final class ShellyVision {
                         int b = c & 0xFF;
                         isGreen = g > 185 && r < 185 && b < 155 && (g - r) > 55 && (g - b) > 65;
                         boolean isYellow = r > 205 && g > 175 && b < 155 && (r - b) > 75 && (g - b) > 65;
-                        match = isGreen || isYellow;
+                        boolean isRedSelf = r > 175 && g < 110 && b < 105 && (r - g) > 75 && (r - b) > 70;
+                        match = isGreen || isYellow || isRedSelf;
                     }
                 }
                 if (match) {
@@ -181,7 +188,7 @@ public final class ShellyVision {
                     if (isGreen) hasGreenInRun = true;
                     run++;
                 } else {
-                    if (run >= 3 && run <= maxSelfRun) {
+                    if (run >= 2 && run <= maxSelfRun) {
                         int cx = (runStart + x - 1) >> 1;
                         int sc = scoreSelfHudCandidate(argb, width, height, cx, y, run, hasGreenInRun);
                         if (sc > bestScore) {
@@ -213,24 +220,9 @@ public final class ShellyVision {
                 trackedSelfY = trackedSelfY * 0.90f + 0.50f * 0.10f;
             }
 
-            int hpRowPy = clampInt(bestY, 0, height - 1);
-            int bxStart = Math.max(0, (int) ((barCenterX - 0.032f) * width));
-            int bxEnd = Math.min(width - 1, (int) ((barCenterX + 0.032f) * width));
-            int hpCols = 0;
-            int totCols = 0;
-            for (int x = bxStart; x <= bxEnd; x++) {
-                totCols++;
-                int c = argb[hpRowPy * width + x];
-                int r = (c >> 16) & 0xFF;
-                int g = (c >> 8) & 0xFF;
-                int b = c & 0xFF;
-                boolean greenHp = g > 180 && (g - b) > 55;
-                boolean yellowHp = r > 200 && g > 140 && b < 80;
-                if (greenHp || yellowHp) hpCols++;
-            }
-            if (totCols > 0 && hpCols >= 2) {
-                float rawHp = clamp((hpCols * 1.25f) / totCols, 0.20f, 1.0f);
-                smoothedHp = smoothedHp * 0.6f + rawHp * 0.4f;
+            float measured = measureSelfHpBar(argb, width, height, barCenterX, barCenterY);
+            if (measured > 0f) {
+                smoothedHp = !hasPrevFrame ? measured : (smoothedHp * 0.55f + measured * 0.45f);
             }
 
             // Scan 3 orange ammo slots directly underneath HP bar (bestY + 1 .. bestY + 0.045*H)
@@ -616,6 +608,15 @@ public final class ShellyVision {
             obs.selfY = lastPylaSelfY;
             trackedSelfX = lastPylaSelfX;
             trackedSelfY = lastPylaSelfY;
+            // Re-measure HP bar directly above exact neural player head (immune to green foot-ring lock!)
+            if (lastAnalyzedArgb != null) {
+                float neuralHp = measureSelfHpBar(lastAnalyzedArgb, lastAnalyzedW, lastAnalyzedH,
+                        obs.selfX, clamp(obs.selfY - 0.108f, 0.08f, 0.85f));
+                if (neuralHp > 0f) {
+                    smoothedHp = neuralHp;
+                    obs.selfHp = neuralHp;
+                }
+            }
         } else if (hasPylaSelf) {
             // Player briefly occluded (explosion/bush): hold neural position decaying gently to center instead of jumping!
             lastPylaSelfX = lastPylaSelfX * 0.92f + 0.50f * 0.08f;
@@ -624,6 +625,15 @@ public final class ShellyVision {
             obs.selfY = lastPylaSelfY;
             trackedSelfX = lastPylaSelfX;
             trackedSelfY = lastPylaSelfY;
+            // Re-measure HP bar directly above exact neural player head (immune to green foot-ring lock!)
+            if (lastAnalyzedArgb != null) {
+                float neuralHp = measureSelfHpBar(lastAnalyzedArgb, lastAnalyzedW, lastAnalyzedH,
+                        obs.selfX, clamp(obs.selfY - 0.108f, 0.08f, 0.85f));
+                if (neuralHp > 0f) {
+                    smoothedHp = neuralHp;
+                    obs.selfHp = neuralHp;
+                }
+            }
         }
 
         // Hybrid zero-lag enemy fusion:
@@ -768,6 +778,69 @@ public final class ShellyVision {
             obs.waterPushX = 0f;
             obs.waterPushY = 0f;
         }
+    }
+
+    /**
+     * Measures exact player HP fraction [0.10..1.0] directly above the player's head:
+     * anchors on the white HP digits row (e.g. "3140" / "844"), then measures the contiguous
+     * green/yellow/red bar run directly underneath (whiteRowY + 1..3) divided by full bar width.
+     */
+    private static float measureSelfHpBar(int[] argb, int w, int h, float barNx, float barNy) {
+        if (argb == null || w < 32 || h < 32) return -1f;
+        int cx = clampInt((int) (barNx * w), 0, w - 1);
+        int cy = clampInt((int) (barNy * h), 0, h - 1);
+        int barHalfW = Math.max(6, (int) (w * 0.028f));
+        int bxStart = Math.max(0, cx - barHalfW);
+        int bxEnd = Math.min(w - 1, cx + barHalfW);
+
+        // Scan top-down for the FIRST white HP digits row directly above the HP bar (never reaching brawler's white hair below!)
+        int whiteRowY = -1;
+        for (int dy = -5; dy <= 2; dy++) {
+            int py = cy + dy;
+            if (py < 0 || py >= h) continue;
+            int row = py * w;
+            int wCnt = 0;
+            for (int x = bxStart; x <= bxEnd; x++) {
+                int c = argb[row + x];
+                if (((c >> 16) & 0xFF) > 175 && ((c >> 8) & 0xFF) > 175 && (c & 0xFF) > 175) {
+                    wCnt++;
+                }
+            }
+            if (wCnt >= 2) {
+                whiteRowY = py;
+                break;
+            }
+        }
+        int scanY0 = whiteRowY >= 0 ? (whiteRowY + 1) : Math.max(0, cy - 1);
+        int scanY1 = whiteRowY >= 0 ? Math.min(h - 1, whiteRowY + 3) : Math.min(h - 1, cy + 1);
+        int bestHpRun = 0;
+        for (int py = scanY0; py <= scanY1; py++) {
+            int row = py * w;
+            int curRun = 0;
+            int gap = 0;
+            for (int x = bxStart; x <= bxEnd; x++) {
+                int c = argb[row + x];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                boolean greenHp = g > 155 && (g - b) > 48 && r < 185;
+                boolean yellowHp = r > 185 && g > 130 && b < 95 && (r - b) > 90;
+                boolean redLowHp = r > 130 && g < 110 && b < 110 && (r - g) > 42 && (r - b) > 38;
+                if (greenHp || yellowHp || redLowHp) {
+                    curRun++;
+                    gap = 0;
+                    if (curRun > bestHpRun) bestHpRun = curRun;
+                } else if (curRun > 0 && gap < 1) {
+                    gap++;
+                } else {
+                    curRun = 0;
+                    gap = 0;
+                }
+            }
+        }
+        if (bestHpRun < 1) return -1f;
+        float fullBarPx = Math.max(8f, w * 0.035f);
+        return clamp(bestHpRun / fullBarPx, 0.10f, 1.0f);
     }
 
     private int scoreSelfHudCandidate(int[] argb, int w, int h, int cx, int y,
