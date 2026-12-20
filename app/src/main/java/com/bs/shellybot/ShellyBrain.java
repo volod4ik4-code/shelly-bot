@@ -454,10 +454,7 @@ public final class ShellyBrain {
             return "Зближення зигзагом";
         }
         if (obs.selfHp < 0.65f && obs.hasBush && !obs.inBush) {
-            out.moveX = obs.bushDx * aspect;
-            out.moveY = obs.bushDy;
-            out.longHoldMove = true;
-            return "У кущі на хіл";
+            return applyBushSeekMove(obs, aspect, out, "У кущі на хіл");
         }
         setCommittedMapRoam(obs, aspect, nowMs, out);
         return "Контроль карти";
@@ -485,10 +482,7 @@ public final class ShellyBrain {
             return "Засідка (чекаю впритул)";
         }
         if (obs.hasBush) {
-            out.moveX = obs.bushDx * aspect;
-            out.moveY = obs.bushDy;
-            out.longHoldMove = true;
-            return "Перехід у кущі";
+            return applyBushSeekMove(obs, aspect, out, "Перехід у кущі");
         }
         return computeBalancedMove(obs, cfg, aspect, hyperActive, false, nowMs, out);
     }
@@ -569,6 +563,24 @@ public final class ShellyBrain {
         setCommittedMapRoam(obs, aspect, nowMs, out);
         out.longHoldMove = false;
         return "Пошук кущів (АФК)";
+    }
+
+    private String applyBushSeekMove(ShellyVision.Observation obs, float aspect, Decision out, String fallbackLabel) {
+        if (obs.scene != null && obs.scene.calibrated) {
+            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 1, 0, 0, aspect);
+            if (ps.found) {
+                out.moveX = ps.dirX;
+                out.moveY = ps.dirY;
+                out.longHoldMove = false;
+                out.closeCombatMove = ps.steps <= 4;
+                return "A* у кущі (" + ps.steps + ")";
+            }
+        }
+        out.moveX = obs.bushDx * aspect;
+        out.moveY = obs.bushDy;
+        out.longHoldMove = false;
+        out.closeCombatMove = obs.bushRange < 0.50f;
+        return fallbackLabel;
     }
 
     private String applyPowerCubePickupMove(ShellyVision.Observation obs, float aspect, Decision out) {
@@ -827,10 +839,7 @@ public final class ShellyBrain {
             return "Обхід ворога";
         }
         if (obs.hasBush && !obs.inBush) {
-            out.moveX = obs.bushDx * aspect;
-            out.moveY = obs.bushDy;
-            out.longHoldMove = true;
-            return "Схованка в кущі";
+            return applyBushSeekMove(obs, aspect, out, "Схованка в кущі");
         }
         if (obs.inBush) {
             out.moveX = 0f;

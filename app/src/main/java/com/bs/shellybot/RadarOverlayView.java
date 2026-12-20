@@ -21,9 +21,13 @@ public final class RadarOverlayView extends View {
     private final Paint killZonePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pathPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bushPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bushFillPaint = new Paint();
     private final Paint wallPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint wallFillPaint = new Paint();
     private final Paint waterPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint waterFillPaint = new Paint();
     private final Paint gasPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint gasFillPaint = new Paint();
     private final Paint enemyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -60,22 +64,30 @@ public final class RadarOverlayView extends View {
         pathPaint.setStrokeWidth(3.8f);
         pathPaint.setColor(0xEE69F0AE);
 
-        // Feedback-safe arena tile markers (thin translucent strokes, B>112 on pink so never matches crimson HP!)
+        // Feedback-safe full-cell arena tile markers (high-B violet/cyan fills never trigger crimson HP or green bush heuristics!)
         bushPaint.setStyle(Paint.Style.STROKE);
-        bushPaint.setStrokeWidth(1.8f);
-        bushPaint.setColor(0x9964FFDA);
+        bushPaint.setStrokeWidth(2.2f);
+        bushPaint.setColor(0xCC64FFDA);
+        bushFillPaint.setStyle(Paint.Style.FILL);
+        bushFillPaint.setColor(0x3600E5FF);
 
         wallPaint.setStyle(Paint.Style.STROKE);
-        wallPaint.setStrokeWidth(1.5f);
-        wallPaint.setColor(0x66B388FF);
+        wallPaint.setStrokeWidth(2.0f);
+        wallPaint.setColor(0xCCCE93D8);
+        wallFillPaint.setStyle(Paint.Style.FILL);
+        wallFillPaint.setColor(0x4C9C64FF);
 
         waterPaint.setStyle(Paint.Style.STROKE);
-        waterPaint.setStrokeWidth(1.6f);
-        waterPaint.setColor(0x8840C4FF);
+        waterPaint.setStrokeWidth(2.0f);
+        waterPaint.setColor(0xCC40C4FF);
+        waterFillPaint.setStyle(Paint.Style.FILL);
+        waterFillPaint.setColor(0x4429B6F6);
 
         gasPaint.setStyle(Paint.Style.STROKE);
-        gasPaint.setStrokeWidth(1.8f);
-        gasPaint.setColor(0xAAEEFF41);
+        gasPaint.setStrokeWidth(2.2f);
+        gasPaint.setColor(0xDDEE00FF);
+        gasFillPaint.setStyle(Paint.Style.FILL);
+        gasFillPaint.setColor(0x44EEFF41);
 
         enemyPaint.setStyle(Paint.Style.STROKE);
         enemyPaint.setStrokeWidth(3.0f);
@@ -140,12 +152,14 @@ public final class RadarOverlayView extends View {
         float sx = o.selfX * w;
         float sy = o.selfY * h;
 
-        // 1. Subtle arena tile overlay + count terrain cells (# walls, * bushes, ~ water, X gas)
+        // 1. Full-cell arena tile overlay (# walls, * bushes, ~ water, X gas) so user sees EVERYTHING the bot sees!
         int wallCells = 0;
         int bushCells = 0;
         int waterCells = 0;
         int gasCells = 0;
         if (o.scene != null && o.scene.calibrated) {
+            float halfCellW = ((TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0) * w) / (TextMapEngine.GW * 2f) - 1.5f;
+            float halfCellH = ((TextMapEngine.MAP_Y1 - TextMapEngine.MAP_Y0) * h) / (TextMapEngine.GH * 2f) - 1.5f;
             for (int gy = 0; gy < TextMapEngine.GH; gy++) {
                 float cy = o.scene.cellCenterNy(gy) * h;
                 int rowOff = gy * TextMapEngine.GW;
@@ -162,28 +176,32 @@ public final class RadarOverlayView extends View {
                         else if (ch == 'X') gasCells++;
                         continue;
                     }
+                    float x0 = cx - halfCellW;
+                    float y0 = cy - halfCellH;
+                    float x1 = cx + halfCellW;
+                    float y1 = cy + halfCellH;
                     if (ch == '*') {
                         bushCells++;
-                        // Diamond marker on every detected bush tile!
-                        canvas.drawLine(cx, cy - 6f, cx + 6f, cy, bushPaint);
-                        canvas.drawLine(cx + 6f, cy, cx, cy + 6f, bushPaint);
-                        canvas.drawLine(cx, cy + 6f, cx - 6f, cy, bushPaint);
-                        canvas.drawLine(cx - 6f, cy, cx, cy - 6f, bushPaint);
+                        canvas.drawRect(x0, y0, x1, y1, bushFillPaint);
+                        canvas.drawRect(x0, y0, x1, y1, bushPaint);
                     } else if (ch == '~') {
                         waterCells++;
-                        canvas.drawCircle(cx, cy, 4.5f, waterPaint);
+                        canvas.drawRect(x0, y0, x1, y1, waterFillPaint);
+                        canvas.drawRect(x0, y0, x1, y1, waterPaint);
                     } else if (ch == 'X') {
                         gasCells++;
-                        canvas.drawLine(cx - 5f, cy - 5f, cx + 5f, cy + 5f, gasPaint);
-                        canvas.drawLine(cx - 5f, cy + 5f, cx + 5f, cy - 5f, gasPaint);
+                        canvas.drawRect(x0, y0, x1, y1, gasFillPaint);
+                        canvas.drawLine(x0, y0, x1, y1, gasPaint);
+                        canvas.drawLine(x0, y1, x1, y0, gasPaint);
                     } else if (ch == '#') {
                         wallCells++;
-                        canvas.drawRect(cx - 2.5f, cy - 2.5f, cx + 2.5f, cy + 2.5f, wallPaint);
+                        canvas.drawRect(x0, y0, x1, y1, wallFillPaint);
+                        canvas.drawRect(x0, y0, x1, y1, wallPaint);
                     }
                 }
             }
 
-            // 2. Live green A* route polyline
+            // 2. Live bold green A* route polyline + goal tag
             if (o.scene.lastPathLen > 0) {
                 float px = sx;
                 float py = sy;
@@ -195,7 +213,8 @@ public final class RadarOverlayView extends View {
                     px = nx;
                     py = ny;
                 }
-                canvas.drawCircle(px, py, 8f, pathPaint);
+                canvas.drawCircle(px, py, 10f, pathPaint);
+                drawTag(canvas, "🏁 A* ЦІЛЬ", px - 36f, Math.max(34f, py - 16f), 0xFF69F0AE);
             }
         }
 
@@ -283,7 +302,17 @@ public final class RadarOverlayView extends View {
             drawTag(canvas, "🔘 ГРАТИ", o.playBtnX * w - 45f, o.playBtnY * h - 18f, 0xFFFFD54F);
         }
 
-        // 5. Detailed Ukrainian Telemetry Panel (top-left, exported to cfg.radarHudNx0..Ny1 so Vision masks it!)
+        // 5. Top-center live ACTION banner + Detailed Ukrainian Telemetry Panel (top-left, exported to cfg.radarHudNx0..Ny1!)
+        String bannerAction = (d != null && d.status != null) ? d.status : (o.inMatch ? "Аналіз" : "Поза боєм");
+        String bannerMove = (d != null && Math.hypot(d.moveX, d.moveY) > 0.08f)
+                ? arrowForVector(d.moveX, d.moveY) : "⏹";
+        String bannerFire = (d != null)
+                ? (d.fireSuper ? "💥УЛЬТА" : (d.tapHyper ? "🟣ГІПЕР" : (d.tapGadget ? "🟢ГАДЖЕТ"
+                : (d.spamAttack ? "💥СПАМ" : (d.fireAttack ? "🔫АТАКА" : (d.tapPlayAgain ? "🔘UI" : "—"))))))
+                : "—";
+        drawTag(canvas, "⚡ " + bannerAction + " | " + bannerMove + " | " + bannerFire,
+                w * 0.50f - 140f, Math.max(30f, h * 0.085f), 0xFFFFD54F);
+
         drawTelemetryPanel(canvas, w, h, cfg, o, d, wallCells, bushCells, waterCells, gasCells);
     }
 
@@ -307,7 +336,7 @@ public final class RadarOverlayView extends View {
                                     int wallCells, int bushCells, int waterCells, int gasCells) {
         boolean showAscii = cfg.showAsciiMap && o.scene != null && o.scene.calibrated;
         String aiLine = o.pylaAiActive
-                ? ("🧠 ЗІР: PylaAI ONNX (" + o.pylaInferMs + " мс) — нейромережа активна")
+                ? ("🧠 PylaAI ONNX (" + o.pylaInferMs + "мс: e=" + o.pylaEntMs + " k=" + o.pylaElemMs + " t=" + o.pylaTileMs + ")")
                 : ("🧠 ЗІР: Колірний A* (" + (pylaStatus.isEmpty() ? "fallback" : pylaStatus) + ")");
 
         String modeTag = botActive ? "▶ ГРАЄ" : "⏸ ОГЛЯД";
@@ -399,6 +428,18 @@ public final class RadarOverlayView extends View {
                 canvas.drawText(row, boxX + 9f, ty, asciiTextPaint);
             }
         }
+    }
+
+    private static String arrowForVector(float dx, float dy) {
+        double ang = Math.atan2(dy, dx);
+        if (ang >= -0.39 && ang < 0.39) return "➡";
+        if (ang >= 0.39 && ang < 1.18) return "↘";
+        if (ang >= 1.18 && ang < 1.96) return "⬇";
+        if (ang >= 1.96 && ang < 2.75) return "↙";
+        if (ang >= -1.18 && ang < -0.39) return "↗";
+        if (ang >= -1.96 && ang < -1.18) return "⬆";
+        if (ang >= -2.75 && ang < -1.96) return "↖";
+        return "⬅";
     }
 
     private void drawTag(Canvas canvas, String text, float x, float y, int color) {

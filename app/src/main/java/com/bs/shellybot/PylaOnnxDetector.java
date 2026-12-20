@@ -70,6 +70,9 @@ public final class PylaOnnxDetector {
 
         public long timestampMs;
         public int lastInferMs;
+        public int entMs;
+        public int elemMs;
+        public int tileMs;
     }
 
     private OrtEnvironment env;
@@ -80,14 +83,21 @@ public final class PylaOnnxDetector {
     private volatile boolean ready = false;
     private volatile boolean closed = false;
     private volatile String statusText = "Завантаження PylaAI...";
+    private volatile String lastError = "";
     private volatile PylaResult latestResult = null;
 
     private final AtomicBoolean workerBusy = new AtomicBoolean(false);
     private ExecutorService workerExec;
     private long lastTileRunMs = 0L;
+    private long lastElemRunMs = 0L;
     private byte[] cachedTileClassIds = null;
     private float[] cachedTileConf = null;
     private final float[] cachedTileMeta = new float[5];
+    private boolean cachedHasElemModel = false;
+    private boolean cachedHasBox = false;
+    private float cachedBoxX, cachedBoxY, cachedBoxConf;
+    private boolean cachedHasCube = false;
+    private float cachedCubeX, cachedCubeY, cachedCubeConf;
 
     // Pre-allocated input tensor buffers (reused on single worker thread -> zero GC churn!)
     private final float[] entInputBuf = new float[3 * ENT_H * ENT_W];
@@ -99,13 +109,13 @@ public final class PylaOnnxDetector {
     }
 
     public String getStatusText() {
-        return statusText;
+        return lastError.isEmpty() ? statusText : (statusText + " | ERR: " + lastError);
     }
 
     public PylaResult getLatestFreshResult(long nowMs) {
         PylaResult r = latestResult;
         if (r == null) return null;
-        if (nowMs - r.timestampMs > 1200L) return null;
+        if (nowMs - r.timestampMs > 2500L) return null;
         return r;
     }
 
@@ -174,11 +184,14 @@ public final class PylaOnnxDetector {
             public void run() {
                 try {
                     if (!closed && ready) {
-                        boolean runTile = (cachedTileClassIds == null) || ((nowMs - lastTileRunMs) >= 240L);
-                        PylaResult res = runInferenceInternal(frameRef, w, h, nowMs, runTile);
+                        boolean runTile = (cachedTileClassIds == null) || ((nowMs - lastTileRunMs) >= 420L);
+                        boolean runElem = !cachedHasElemModel || ((nowMs - lastElemRunMs) >= 200L);
+                        PylaResult res = runInferenceInternal(frameRef, w, h, nowMs, runTile, runElem);
                         latestResult = res;
+                        lastError = "";
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
                 } finally {
                     workerBusy.set(false);
                 }
@@ -188,7 +201,7 @@ public final class PylaOnnxDetector {
 
     public PylaResult inferSync(int[] argb, int w, int h, long nowMs) throws Exception {
         if (!ready) throw new IllegalStateException("PylaOnnxDetector not initialized");
-        return runInferenceInternal(argb, w, h, nowMs, true);
+        return runInferenceInternal(argb, w, h, nowMs, true, true);
     }
 
     public void close() {
@@ -206,7 +219,7 @@ public final class PylaOnnxDetector {
         tileSession = null;
     }
 
-    private PylaResult runInferenceInternal(int[] argb, int w, int h, long nowMs, boolean runTile) throws Exception {
+    private PylaResult runInferenceInternal(int[] argb, int w, int h, long nowMs, boolean runTile, boolean runElem) throws Exception {
         long t0 = System.nanoTime();
         PylaResult res = new PylaResult();
         Arrays.fill(res.grid, '.');
@@ -220,14 +233,40 @@ public final class PylaOnnxDetector {
         OrtSession.Result eOut = null;
         OrtSession.Result gOut = null;
         try {
+            long te0 = System.nanoTime();
             eOut = entitySession.run(Collections.singletonMap("images", eIn));
             float[][] ch = ((float[][][]) eOut.get(0).getValue())[0]; // [13][anchors]
             decodeEntities(ch, em, res);
+            res.entMs = (int) ((System.nanoTime() - te0) / 1_000_000L);
 
             if (elemSession != null) {
-                gOut = elemSession.run(Collections.singletonMap("images", eIn));
-                float[][] gch = ((float[][][]) gOut.get(0).getValue())[0]; // [11][anchors]
-                decodeGamemodeElements(gch, em, res);
+                if (runElem) {
+                    long tg0 = System.nanoTime();
+                    gOut = elemSession.run(Collections.singletonMap("images", eIn));
+                    float[][] gch = ((float[][][]) gOut.get(0).getValue())[0]; // [11][anchors]
+                    decodeGamemodeElements(gch, em, res);
+                    res.elemMs = (int) ((System.nanoTime() - tg0) / 1_000_000L);
+                    cachedHasElemModel = true;
+                    cachedHasBox = res.hasPowerBox;
+                    cachedBoxX = res.boxX;
+                    cachedBoxY = res.boxY;
+                    cachedBoxConf = res.boxConf;
+                    cachedHasCube = res.hasPowerCube;
+                    cachedCubeX = res.cubeX;
+                    cachedCubeY = res.cubeY;
+                    cachedCubeConf = res.cubeConf;
+                    lastElemRunMs = nowMs;
+                } else if (cachedHasElemModel) {
+                    res.hasElementsModel = true;
+                    res.hasPowerBox = cachedHasBox;
+                    res.boxX = cachedBoxX;
+                    res.boxY = cachedBoxY;
+                    res.boxConf = cachedBoxConf;
+                    res.hasPowerCube = cachedHasCube;
+                    res.cubeX = cachedCubeX;
+                    res.cubeY = cachedCubeY;
+                    res.cubeConf = cachedCubeConf;
+                }
             }
         } finally {
             if (gOut != null) gOut.close();
@@ -237,6 +276,7 @@ public final class PylaOnnxDetector {
 
         // 2. Semantic Terrain Segmentation Model (tileDetector.onnx: [1, 480, 832] uint8 class_ids)
         if (runTile) {
+            long tt0 = System.nanoTime();
             letterboxArgb(argb, w, h, TILE_W, TILE_H, tileInputBuf, cachedTileMeta);
             OnnxTensor tIn = OnnxTensor.createTensor(env, FloatBuffer.wrap(tileInputBuf), new long[]{1, 3, TILE_H, TILE_W});
             OrtSession.Result tOut = null;
@@ -262,6 +302,7 @@ public final class PylaOnnxDetector {
                 if (tOut != null) tOut.close();
                 tIn.close();
             }
+            res.tileMs = (int) ((System.nanoTime() - tt0) / 1_000_000L);
         }
 
         if (cachedTileClassIds != null) {
@@ -522,10 +563,10 @@ public final class PylaOnnxDetector {
                 int x = clampInt(fpx + dx, 0, TILE_W - 1);
                 footTot++;
                 int off = rOff + x;
-                if ((cids[off] & 0xFF) == 2 && (confs == null || confs[off] >= 0.58f)) footBush++;
+                if ((cids[off] & 0xFF) == 2 && (confs == null || confs[off] >= 0.62f)) footBush++;
             }
         }
-        res.playerInBush = footTot > 0 && footBush >= 5;
+        res.playerInBush = footTot > 0 && footBush >= 8;
 
         // 3. Nearest neural bush cluster centroid on the 32x14 grid
         float bestBushR = 9f;

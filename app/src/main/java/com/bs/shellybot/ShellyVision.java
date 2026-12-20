@@ -88,6 +88,9 @@ public final class ShellyVision {
         public TextMapEngine.SceneText scene;
         public boolean pylaAiActive;
         public int pylaInferMs;
+        public int pylaEntMs;
+        public int pylaElemMs;
+        public int pylaTileMs;
     }
 
     private final TextMapEngine textMapEngine = new TextMapEngine();
@@ -569,6 +572,9 @@ public final class ShellyVision {
         }
         obs.pylaAiActive = true;
         obs.pylaInferMs = pyla.lastInferMs;
+        obs.pylaEntMs = pyla.entMs;
+        obs.pylaElemMs = pyla.elemMs;
+        obs.pylaTileMs = pyla.tileMs;
 
         if (pyla.hasPlayer) {
             obs.selfX = pyla.playerX;
@@ -914,17 +920,17 @@ public final class ShellyVision {
                     && (g - r) > 36 && (g - b) > 36;
             boolean tealBush = g > 88 && g < 205 && b > 80 && b < 198 && r < 88
                     && (g - r) > 38 && (b - r) > 28 && (b - g) <= 22;
-            boolean desertBush = r > 150 && r < 248 && g > 140 && g < 235 && b < 85
-                    && Math.abs(r - g) <= 42 && (g - b) > 80 && (r - b) > 80;
+            boolean desertBush = r > 155 && r < 245 && g > 148 && g < 232 && b < 68
+                    && (r - g) <= 28 && (g - r) <= 20 && (g - b) > 95 && (r - b) > 95;
             return greenBush || tealBush || desertBush;
         }
         // Faded/semi-transparent bush pixels blended over dark or sandy floor when player is inside
-        boolean fadedGreen = g > 85 && g < 215 && r < 145 && b < 125
-                && (g - r) > 22 && (g - b) > 20;
-        boolean fadedTeal = g > 72 && g < 205 && b > 68 && b < 198 && r < 96
-                && (g - r) > 22 && (b - r) > 18 && (b - g) <= 24;
-        boolean fadedDesert = r > 135 && r < 245 && g > 125 && g < 232 && b < 100
-                && Math.abs(r - g) <= 45 && (g - b) > 52 && (r - b) > 52;
+        boolean fadedGreen = g > 85 && g < 205 && r < 135 && b < 115
+                && (g - r) > 26 && (g - b) > 24;
+        boolean fadedTeal = g > 72 && g < 205 && b > 68 && b < 198 && r < 92
+                && (g - r) > 26 && (b - r) > 20 && (b - g) <= 24;
+        boolean fadedDesert = r > 150 && r < 240 && g > 145 && g < 228 && b < 72
+                && (r - g) <= 24 && (g - r) <= 20 && (g - b) > 85 && (r - b) > 85;
         return fadedGreen || fadedTeal || fadedDesert;
     }
 
@@ -1014,7 +1020,7 @@ public final class ShellyVision {
                 }
             }
         }
-        obs.inBush = nearBushHits >= 2 || (ringTotal > 0 && (ringHits / (float) ringTotal) >= 0.16f);
+        obs.inBush = nearBushHits >= 3 || (ringTotal > 0 && (ringHits / (float) ringTotal) >= 0.34f);
     }
 
     private static boolean isInsideOverlay(float nx, float ny, BotConfig cfg) {

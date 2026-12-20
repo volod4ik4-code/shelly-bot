@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v4.9 640px PylaAI POWER CUBE + BOX SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v5.0 FULL RADAR + WALL A* BUSH + PylaAI SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -533,6 +533,27 @@ public final class ShellySelfCheck {
         TextMapEngine.PathStep psW = eng.findPath(st, 1, 0, 0, 2.22f);
         assertTrue(psW.found && psW.dirY < -0.25f,
                 "A* must route around '~' water to reach bush!");
+
+        // SURVIVAL / AMBUSH seeking a bush behind a '#' wall MUST route via A* AROUND the wall, not straight through!
+        BotConfig survBushCfg = new BotConfig();
+        survBushCfg.botEnabled = true;
+        survBushCfg.mode = BotConfig.Mode.SURVIVAL;
+        ShellyVision.Observation behindWallBush = new ShellyVision.Observation();
+        behindWallBush.inMatch = true;
+        behindWallBush.hasBush = true;
+        behindWallBush.bushDx = 0.22f;
+        behindWallBush.bushDy = 0f;
+        behindWallBush.bushRange = 0.90f;
+        behindWallBush.scene = st; // wall at gx=10..11 gy=4..13, gap above at gy=0..3, bush at gx=14..15 gy=7
+        // Restore solid '#' wall (after water test above)
+        for (int gy = 4; gy < TextMapEngine.GH; gy++) {
+            st.grid[gy * TextMapEngine.GW + 10] = '#';
+            st.grid[gy * TextMapEngine.GW + 11] = '#';
+        }
+        ShellyBrain.Decision dSurvBush = new ShellyBrain().decide(behindWallBush, survBushCfg, 2.22f, 2000L);
+        assertTrue(dSurvBush.moveY < -0.25f,
+                "SURVIVAL bush seek must route UP around '#' wall via A*, not walk into wall! move=("
+                        + dSurvBush.moveX + "," + dSurvBush.moveY + ") st=" + dSurvBush.status);
 
         // Verify radar telemetry HUD box mask prevents any false crimson enemy/bush inside the telemetry panel!
         BotConfig hudCfg = new BotConfig();
