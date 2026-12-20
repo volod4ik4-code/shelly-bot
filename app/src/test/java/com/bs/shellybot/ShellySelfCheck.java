@@ -19,7 +19,8 @@ public final class ShellySelfCheck {
         testRealUploadedGameplayFrames();
         testRecordedShowdownVideoFrames();
         testSecondVideoAndAfkMode();
-        System.out.println("ALL SHELLY v2.2 SHOWDOWN PRO SELF-CHECKS PASSED");
+        testPointBlankRapidFireBoxSpamAndObstacleAvoidance();
+        System.out.println("ALL SHELLY v2.3 SHOWDOWN PRO SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -325,6 +326,87 @@ public final class ShellySelfCheck {
         ShellyVision.Observation o69 = analyzeImageFile(new ShellyVision(), f69, cfg);
         assertTrue(o69.hasLobbyPlayBtn && o69.playBtnX > 0.78f && o69.playBtnY > 0.82f,
                 "f_069: Lobby yellow ИГРАТЬ button must be detected");
+
+        // f_033: Must reject red damage popup "2440" below Shelly and target real enemy "3-й бот" above!
+        File f33 = new File(dir, "f_033.jpg");
+        if (f33.exists()) {
+            ShellyVision.Observation o33 = analyzeImageFile(new ShellyVision(), f33, cfg);
+            assertTrue(o33.selfY <= 0.54f, "f_033: selfY must lock onto damaged 4220 HP bar (~0.49), not foot ring; got " + o33.selfY);
+            assertTrue(o33.hasEnemy && o33.enemyY < 0.36f,
+                    "f_033: must ignore red 2440 damage text and detect real enemy 3-й бот above (enemyY<0.36); got en="
+                            + o33.hasEnemy + " y=" + o33.enemyY);
+        }
+    }
+
+    private static void testPointBlankRapidFireBoxSpamAndObstacleAvoidance() {
+        BotConfig cfg = new BotConfig();
+        cfg.botEnabled = true;
+        cfg.mode = BotConfig.Mode.BALANCED;
+
+        // 1. Point-blank enemy: MUST fire rapidly every ~225ms even if ammoCount misreads 0!
+        ShellyBrain pbBrain = new ShellyBrain();
+        ShellyVision.Observation pb = new ShellyVision.Observation();
+        pb.inMatch = true;
+        pb.hasEnemy = true;
+        pb.enemyDx = 0.245f * 0.34f;
+        pb.enemyRange = 0.34f;
+        pb.ammoCount = 0;
+        for (int i = 0; i < 4; i++) {
+            ShellyBrain.Decision d = pbBrain.decide(pb, cfg, 2.22f, 1000L + i * 225L);
+            assertTrue(d.fireAttack && d.autoTapAim && d.closeCombatMove,
+                    "Point-blank shot #" + (i + 1) + " must fire unconditionally with closeCombatMove");
+        }
+
+        // 2. Box spam persists through 1-frame white hit-flash AND ignores mild distant gas push!
+        ShellyBrain boxBrain = new ShellyBrain();
+        ShellyVision.Observation boxObs = new ShellyVision.Observation();
+        boxObs.inMatch = true;
+        boxObs.hasPowerBox = true;
+        boxObs.boxDx = 0.08f;
+        boxObs.boxRange = 0.42f;
+        boxObs.hazardPushX = 0.28f; // mild distant gas
+        ShellyBrain.Decision b1 = boxBrain.decide(boxObs, cfg, 2.22f, 2000L);
+        assertTrue(b1.spamAttack && b1.fireAttack && b1.moveX == 0f,
+                "Close box must spam stationary despite mild distant gas; moveX=" + b1.moveX);
+
+        ShellyVision.Observation flashObs = new ShellyVision.Observation();
+        flashObs.inMatch = true;
+        flashObs.hasPowerBox = false; // 1-frame white hit-flash occluded crate!
+        flashObs.hazardPushX = 0.28f;
+        ShellyBrain.Decision b2 = boxBrain.decide(flashObs, cfg, 2.22f, 2210L);
+        assertTrue(b2.spamAttack && b2.fireAttack && b2.moveX == 0f,
+                "Box spam must persist through brief white hit-flash instead of walking away!");
+
+        // 3. Water/acid obstacle ahead: must deflect tangentially along shoreline instead of pushing head-on!
+        ShellyBrain waterBrain = new ShellyBrain();
+        ShellyVision.Observation watObs = new ShellyVision.Observation();
+        watObs.inMatch = true;
+        watObs.hasEnemy = true;
+        watObs.enemyDx = 0.245f * 0.85f;
+        watObs.enemyDy = 0.02f;
+        watObs.enemyRange = 0.85f;
+        watObs.waterPushX = -0.85f; // water directly to the right between Shelly and enemy
+        watObs.waterPushY = 0f;
+        ShellyBrain.Decision dw = waterBrain.decide(watObs, cfg, 2.22f, 3000L);
+        assertTrue(Math.abs(dw.moveY) > 0.55f,
+                "Must slide tangentially around water bank (|moveY|>0.55), got (" + dw.moveX + "," + dw.moveY + ")");
+
+        // 4. Camera-scroll wall stuck detector triggers EVEN with enemy behind a wall!
+        ShellyBrain wallBrain = new ShellyBrain();
+        ShellyVision.Observation wallObs = new ShellyVision.Observation();
+        wallObs.inMatch = true;
+        wallObs.hasEnemy = true;
+        wallObs.enemyDx = 0.245f * 0.85f;
+        wallObs.enemyDy = 0f;
+        wallObs.enemyRange = 0.85f;
+        wallObs.cameraMoved = false;
+        wallObs.arenaMotion = 5.5f; // noisy animation above old 2.5f threshold!
+        wallBrain.decide(wallObs, cfg, 2.22f, 4000L);
+        wallBrain.decide(wallObs, cfg, 2.22f, 4300L);
+        ShellyBrain.Decision du = wallBrain.decide(wallObs, cfg, 2.22f, 4600L);
+        assertTrue("Обхід стіни".equals(du.status) && Math.abs(du.moveY) > 0.65f,
+                "Must detect wall stuck via cameraMoved=false even when enemy is behind wall! status="
+                        + du.status + " move=(" + du.moveX + "," + du.moveY + ")");
     }
 
     private static ShellyVision.Observation analyzeImageFile(ShellyVision vision, File file, BotConfig cfg) throws Exception {

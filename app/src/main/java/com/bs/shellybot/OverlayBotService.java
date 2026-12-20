@@ -53,7 +53,7 @@ public class OverlayBotService extends Service {
     private static final String CHANNEL_ID = "shelly_bot_bg";
     private static final int NOTIF_ID = 101;
     private static final int FGS_TYPE_SPECIAL_USE = 1 << 30;
-    private static final long TICK_MS = 135L;
+    private static final long TICK_MS = 70L;
 
     private static volatile OverlayBotService instance;
 
@@ -135,6 +135,20 @@ public class OverlayBotService extends Service {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    public static void notifyGestureCompleted(final boolean wasSpamTap) {
+        final OverlayBotService svc = instance;
+        if (svc == null || !svc.loopRunning) return;
+        final long delay = wasSpamTap ? 145L : 15L;
+        svc.mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!svc.loopRunning) return;
+                svc.mainHandler.removeCallbacks(svc.botTickRunnable);
+                svc.mainHandler.postDelayed(svc.botTickRunnable, delay);
+            }
+        });
     }
 
     public static void notifyGameForegroundChanged(final boolean inGame) {
@@ -411,11 +425,16 @@ public class OverlayBotService extends Service {
             return;
         }
 
+        long now = SystemClock.uptimeMillis();
+        // Never tick brain cooldowns/ammo while a gesture is mid-flight, preventing dropped shots & phase-lock!
+        if (acc.isBusy(now)) {
+            return;
+        }
+
         int[] size = getTrueDisplaySizeAndDpi();
         int realW = size[0];
         int realH = size[1];
         int dpi = size[2];
-        long now = SystemClock.uptimeMillis();
         updateOverlayBounds(cfg, realW, realH);
 
         ShellyVision.Observation obs = null;

@@ -8,12 +8,13 @@ package com.bs.shellybot;
  */
 public final class ShellyBrain {
 
-    public static final float KILL_ZONE_RANGE = 0.42f;
-    public static final float MID_DAMAGE_RANGE = 0.70f;
+    public static final float KILL_ZONE_RANGE = 0.45f;
+    public static final float MID_DAMAGE_RANGE = 0.72f;
 
     public static final class Decision {
         public boolean active;
         public boolean longHoldMove;
+        public boolean closeCombatMove;
         public float moveX;
         public float moveY;
 
@@ -70,14 +71,18 @@ public final class ShellyBrain {
     private long nextRoamChangeMs = 0L;
 
     private int stuckTicks = 0;
+    private int consecutiveStucks = 0;
+    private long lastStuckMs = 0L;
     private long unstuckUntilMs = 0L;
     private int unstuckSign = 1;
+    private float unstuckHeadingX = 0f;
+    private float unstuckHeadingY = 0f;
+    private float lastMoveX = 0f;
+    private float lastMoveY = 0f;
     private boolean commandedMoveLastTick = false;
     private float prevSelfX = 0.50f;
     private float prevSelfY = 0.50f;
-    private float anchorSelfX = 0.50f;
-    private float anchorSelfY = 0.50f;
-    private long anchorMoveStartMs = 0L;
+    private long boxStickUntilMs = 0L;
     private long lastAfkNudgeMs = 0L;
     private int afkNudgeSign = 1;
 
@@ -144,29 +149,48 @@ public final class ShellyBrain {
         prevSelfX = obs.selfX;
         prevSelfY = obs.selfY;
 
-        if (commandedMoveLastTick) {
-            if (anchorMoveStartMs == 0L
-                    || Math.hypot(obs.selfX - anchorSelfX, obs.selfY - anchorSelfY) >= 0.036f) {
-                anchorSelfX = obs.selfX;
-                anchorSelfY = obs.selfY;
-                anchorMoveStartMs = nowMs;
-            }
-            if (obs.arenaMotion < 2.5f && selfShift < 0.014f) {
+        boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
+        boolean allowBoxFarm = cfg.mode != BotConfig.Mode.AFK;
+        boolean boxVisibleClose = allowBoxFarm && !enemyInRadar && obs.hasPowerBox
+                && !obs.inPoisonGas && obs.boxRange <= 0.56f;
+        if (boxVisibleClose) {
+            boxStickUntilMs = nowMs + 650L;
+        }
+        boolean boxStickySpam = allowBoxFarm && !enemyInRadar && !obs.inPoisonGas && nowMs < boxStickUntilMs;
+        boolean spammingCloseBox = boxVisibleClose || boxStickySpam;
+
+        if (commandedMoveLastTick && !spammingCloseBox) {
+            boolean actuallyMoved = obs.cameraMoved || selfShift >= 0.018f || obs.arenaMotion >= 12.0f;
+            if (!actuallyMoved) {
                 stuckTicks++;
             } else {
-                stuckTicks = Math.max(0, stuckTicks - 1);
-            }
-            boolean longStuck = !obs.hasEnemy && (nowMs - anchorMoveStartMs) > 1700L && obs.arenaMotion < 3.1f;
-            if ((stuckTicks >= 4 || longStuck) && nowMs > unstuckUntilMs) {
-                unstuckUntilMs = nowMs + 1500L;
-                unstuckSign = -unstuckSign;
-                roamAngle += 1.55f * unstuckSign;
                 stuckTicks = 0;
-                anchorMoveStartMs = nowMs;
+            }
+            if (stuckTicks >= 2 && nowMs > unstuckUntilMs) {
+                if ((nowMs - lastStuckMs) < 4200L) {
+                    consecutiveStucks++;
+                } else {
+                    consecutiveStucks = 0;
+                }
+                lastStuckMs = nowMs;
+                float bx = Math.hypot(lastMoveX, lastMoveY) > 0.1f ? lastMoveX : (float) Math.cos(roamAngle);
+                float by = Math.hypot(lastMoveX, lastMoveY) > 0.1f ? lastMoveY : (float) Math.sin(roamAngle);
+                float baseAng = (float) Math.atan2(by, bx);
+                int step = consecutiveStucks % 3;
+                float deltaAng = (step == 0) ? (1.66f * unstuckSign)
+                        : (step == 1 ? (-1.66f * unstuckSign) : (2.70f * unstuckSign));
+                if (step == 2) {
+                    unstuckSign = -unstuckSign;
+                }
+                float escAng = baseAng + deltaAng;
+                unstuckHeadingX = (float) Math.cos(escAng);
+                unstuckHeadingY = (float) Math.sin(escAng);
+                roamAngle = escAng;
+                unstuckUntilMs = nowMs + 1100L;
+                stuckTicks = 0;
             }
         } else {
-            anchorMoveStartMs = 0L;
-            stuckTicks = Math.max(0, stuckTicks - 1);
+            stuckTicks = 0;
         }
 
         Decision d = new Decision();
@@ -184,11 +208,6 @@ public final class ShellyBrain {
         float mx;
         float my;
         String stateLabel;
-
-        boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
-        boolean allowBoxFarm = cfg.mode != BotConfig.Mode.AFK;
-        boolean spammingCloseBox = allowBoxFarm && !enemyInRadar && obs.hasPowerBox
-                && !obs.inPoisonGas && obs.boxRange <= 0.48f;
 
         if (obs.hasThreat && !spammingCloseBox
                 && !(cfg.mode == BotConfig.Mode.AFK && obs.inBush && (!obs.hasEnemy || obs.enemyRange > 0.70f))) {
@@ -208,6 +227,11 @@ public final class ShellyBrain {
             my = tpx * dodgeSign + tpy * radialBias;
             d.longHoldMove = false;
             stateLabel = "Ухиляння!";
+        } else if (spammingCloseBox && (!obs.hasPowerBox || obs.boxRange <= 0.44f)) {
+            mx = 0f;
+            my = 0f;
+            d.longHoldMove = false;
+            stateLabel = "💥 СПАМ БАНКИ!";
         } else if (allowBoxFarm && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 1.25f) {
             stateLabel = applyPowerBoxFarmMove(obs, aspect, d);
             mx = d.moveX;
@@ -235,28 +259,54 @@ public final class ShellyBrain {
             my = d.moveY;
         }
 
+        // 1. Impassable blue water & green acid river shoreline sliding (deflects tangentially instead of ping-ponging!)
+        double watMag = Math.hypot(obs.waterPushX, obs.waterPushY);
+        if (!spammingCloseBox && !obs.inPoisonGas && watMag > 0.06f) {
+            float wx = obs.waterPushX * aspect;
+            float wy = obs.waterPushY;
+            float wLen = Math.max(0.001f, (float) Math.hypot(wx, wy));
+            float wnx = wx / wLen;
+            float wny = wy / wLen;
+            float mLen = (float) Math.hypot(mx, my);
+            if (mLen > 0.08f) {
+                float mnx = mx / mLen;
+                float mny = my / mLen;
+                float dotInto = mnx * wnx + mny * wny;
+                if (dotInto < 0.20f) {
+                    float tx = -wny;
+                    float ty = wnx;
+                    float dotT = mnx * tx + mny * ty;
+                    float slideSign = Math.abs(dotT) >= 0.15f ? (dotT >= 0f ? 1f : -1f) : (float) unstuckSign;
+                    mx = tx * slideSign * 0.85f + wnx * 0.45f;
+                    my = ty * slideSign * 0.85f + wny * 0.45f;
+                    d.longHoldMove = false;
+                    if (!obs.hasEnemy && !obs.hasPowerBox) stateLabel = "Обхід води";
+                }
+            } else if (watMag > 0.35f) {
+                mx = wnx;
+                my = wny;
+                d.longHoldMove = false;
+            }
+        }
+
+        // 2. Poison gas escape (urgent gas overrides everything; mild distant gas ignored while finishing a close box)
         double hazMag = Math.hypot(obs.hazardPushX, obs.hazardPushY);
         if (obs.inPoisonGas || hazMag > 0.45f) {
             mx = (obs.hazardPushX * aspect) * 1.65f + mx * 0.20f;
             my = obs.hazardPushY * 1.65f + my * 0.20f;
             d.longHoldMove = true;
             stateLabel = "Вихід із газу!";
-        } else if (hazMag > 0.05f) {
-            mx = mx * 0.55f + (obs.hazardPushX * aspect) * 1.15f;
-            my = my * 0.55f + obs.hazardPushY * 1.15f;
-            if (!obs.hasEnemy && !obs.hasPowerBox) stateLabel = "Обхід води/газу";
+        } else if (!spammingCloseBox && hazMag > 0.08f) {
+            mx = mx * 0.65f + (obs.hazardPushX * aspect) * 0.95f;
+            my = my * 0.65f + obs.hazardPushY * 0.95f;
+            if (!obs.hasEnemy && !obs.hasPowerBox) stateLabel = "Обхід газу";
         }
 
-        if (nowMs < unstuckUntilMs && Math.hypot(mx, my) > 0.08f) {
-            float centerX = (0.50f - obs.selfX) * aspect;
-            float centerY = 0.50f - obs.selfY;
-            float rxPos = -my;
-            float ryPos = mx;
-            float dotPos = rxPos * centerX + ryPos * centerY;
-            int turnSign = Math.abs(dotPos) > 0.02f ? (dotPos >= 0f ? 1 : -1) : unstuckSign;
-            mx = rxPos * turnSign;
-            my = ryPos * turnSign;
-            d.longHoldMove = true;
+        // 3. Locked wall/water unstuck heading (breaks out of corners & walls even with enemy/box behind wall!)
+        if (nowMs < unstuckUntilMs && !obs.inPoisonGas && !spammingCloseBox) {
+            mx = unstuckHeadingX;
+            my = unstuckHeadingY;
+            d.longHoldMove = false;
             stateLabel = "Обхід стіни";
         }
 
@@ -264,6 +314,8 @@ public final class ShellyBrain {
         if (moveMag > 0.08f) {
             d.moveX = mx / moveMag;
             d.moveY = my / moveMag;
+            lastMoveX = d.moveX;
+            lastMoveY = d.moveY;
             commandedMoveLastTick = true;
         } else {
             d.moveX = 0f;
@@ -271,7 +323,8 @@ public final class ShellyBrain {
             commandedMoveLastTick = false;
         }
 
-        evaluateShellyDamageCurveFire(obs, cfg, aspect, hyperActive, gadgetActive, nowMs, d);
+        d.closeCombatMove = obs.hasEnemy && obs.enemyRange <= 0.55f;
+        evaluateShellyDamageCurveFire(obs, cfg, aspect, hyperActive, gadgetActive, spammingCloseBox, nowMs, d);
 
         if (d.tapHyper) {
             stateLabel = "🟣 ГІПЕРЗАРЯД!";
@@ -447,11 +500,11 @@ public final class ShellyBrain {
         float len = Math.max(0.001f, (float) Math.hypot(bx, by));
         bx /= len;
         by /= len;
-        // Stop holding movement once nearly point-blank (<=0.38) so rapid attack-spam fires unblocked!
-        if (obs.boxRange > 0.38f) {
+        // Stop holding movement once comfortably point-blank (<=0.44) so rapid attack-spam fires unblocked!
+        if (obs.boxRange > 0.44f) {
             out.moveX = bx;
             out.moveY = by;
-            out.longHoldMove = obs.boxRange > 0.52f;
+            out.longHoldMove = obs.boxRange > 0.62f;
         } else {
             out.moveX = 0f;
             out.moveY = 0f;
@@ -504,27 +557,27 @@ public final class ShellyBrain {
 
     private void evaluateShellyDamageCurveFire(ShellyVision.Observation obs, BotConfig cfg, float aspect,
                                                boolean hyperActive, boolean gadgetActive,
-                                               long nowMs, Decision d) {
+                                               boolean spammingCloseBox, long nowMs, Decision d) {
         boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
-        if (cfg.mode != BotConfig.Mode.AFK && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas) {
+        if (spammingCloseBox) {
             // Almost point-blank to Power Cube box with ZERO enemies in radar -> NONSTOP ATTACK SPAM!
-            if (obs.boxRange <= 0.48f) {
-                d.autoTapAim = true;
-                d.fireAttack = true;
-                d.spamAttack = true;
-                virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
-                lastFireMs = nowMs;
-                return;
-            }
-            // Approaching box (0.48..0.66) with full magazine -> start chipping while walking in
+            d.autoTapAim = true;
+            d.fireAttack = true;
+            d.spamAttack = true;
+            virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
+            lastFireMs = nowMs;
+            return;
+        }
+        if (cfg.mode != BotConfig.Mode.AFK && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas) {
+            // Approaching box (0.56..0.72) with 2+ shells -> start firing while closing in
             int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
-            if (obs.boxRange <= 0.66f && liveAmmo >= 3 && (nowMs - lastFireMs) >= 380L) {
+            if (obs.boxRange <= 0.72f && liveAmmo >= 2 && (nowMs - lastFireMs) >= 300L) {
                 float bdx = obs.boxDx * aspect;
                 float bdy = obs.boxDy;
                 float mag = (float) Math.hypot(bdx, bdy);
                 d.aimDx = mag > 0.001f ? (bdx / mag) : 1f;
                 d.aimDy = mag > 0.001f ? (bdy / mag) : 0f;
-                d.autoTapAim = false;
+                d.autoTapAim = true;
                 d.fireAttack = true;
                 virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
                 lastFireMs = nowMs;
@@ -555,7 +608,7 @@ public final class ShellyBrain {
             d.aimDx = 1f;
             d.aimDy = 0f;
         }
-        d.autoTapAim = !cfg.aimSwipe || obs.enemyRange <= 0.46f;
+        d.autoTapAim = !cfg.aimSwipe || obs.enemyRange <= 0.52f;
 
         // 1. Purple Hypercharge: pop when closing into kill range (<=0.78) so speed boost + Double Barrel Super land point-blank!
         if (cfg.autoHyper && obs.hyperReady && (nowMs - lastHyperMs) > 4500L && obs.enemyRange <= 0.78f) {
@@ -574,33 +627,32 @@ public final class ShellyBrain {
             return;
         }
 
-        // Rapid-fire (260ms) inside point-blank 3400/6480 kill-zone; measured pace (400ms) outside
-        long minFireCd = obs.enemyRange <= KILL_ZONE_RANGE ? 260L : 400L;
+        // Rapid-fire (190ms) inside point-blank 3400/6480 kill-zone; agile pace (320ms) outside
+        long minFireCd = obs.enemyRange <= KILL_ZONE_RANGE ? 190L : 320L;
         if ((nowMs - lastFireMs) < minFireCd) {
             return;
         }
 
         // 3. SUPER SHELL (6480 dmg at point-blank + instant next-Super chain refund!):
-        // HOLD Super until inside KILL_ZONE_RANGE (<=0.42, or <=0.54 with wide Hypercharge cone)!
-        // Only allow emergency knockback up to 0.65 if critically low HP (<0.26).
-        float superMaxRange = hyperActive ? 0.54f : (obs.selfHp < 0.26f ? 0.65f : KILL_ZONE_RANGE);
+        float superMaxRange = hyperActive ? 0.56f : (obs.selfHp < 0.28f ? 0.65f : KILL_ZONE_RANGE);
         if (cfg.autoSuper && obs.superReady && obs.enemyRange <= superMaxRange) {
             d.fireSuper = true;
             lastFireMs = nowMs;
             return;
         }
 
-        int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
-        if (liveAmmo <= 0) {
+        // 4. BUCKSHOT DAMAGE-FALLOFF DISCIPLINE:
+        // Case A: Point-blank kill zone (<=0.45 -> 3400 dmg per shot!): ALWAYS UNLOAD UNCONDITIONALLY (never block on ammo misread!)
+        if (obs.enemyRange <= KILL_ZONE_RANGE) {
+            d.fireAttack = true;
+            d.autoTapAim = true;
+            virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
+            lastFireMs = nowMs;
             return;
         }
 
-        // 4. BUCKSHOT DAMAGE-FALLOFF DISCIPLINE:
-        // Case A: Point-blank kill zone (<=0.42 -> 3400 dmg per shot!): UNLOAD ALL SHELLS!
-        if (obs.enemyRange <= KILL_ZONE_RANGE) {
-            d.fireAttack = true;
-            virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
-            lastFireMs = nowMs;
+        int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
+        if (liveAmmo <= 0) {
             return;
         }
 
@@ -612,15 +664,14 @@ public final class ShellyBrain {
             return;
         }
 
-        // If Super is already charged, HOLD shells while closing from 0.70 -> 0.42 so we hit 6480 Super + 3x3400 burst!
-        if (cfg.autoSuper && obs.superReady && cfg.mode != BotConfig.Mode.SURVIVAL) {
+        // If Super is charged and enemy is still >0.55 away, hold shells briefly while closing into 6480 range
+        if (cfg.autoSuper && obs.superReady && obs.enemyRange > 0.55f && cfg.mode != BotConfig.Mode.SURVIVAL) {
             return;
         }
 
-        // Case C: Mid range (0.42..0.70 -> ~2040 dmg): fire only if we have 2+ shells, keeping 1-2 shells for 3400 melee!
+        // Case C: Mid range (0.45..0.72 -> ~2040 dmg): fire whenever we have 2+ shells
         if (obs.enemyRange <= MID_DAMAGE_RANGE) {
-            int minMidAmmo = (cfg.mode == BotConfig.Mode.RUSH) ? 3 : 2;
-            if (liveAmmo >= minMidAmmo) {
+            if (liveAmmo >= 2) {
                 d.fireAttack = true;
                 virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
                 lastFireMs = nowMs;

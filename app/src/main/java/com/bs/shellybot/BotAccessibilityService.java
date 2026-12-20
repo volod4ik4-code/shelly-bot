@@ -13,6 +13,7 @@ public class BotAccessibilityService extends AccessibilityService {
 
     private volatile boolean gestureInFlight = false;
     private volatile long gestureStartMs = 0L;
+    private volatile boolean lastGestureWasSpamTap = false;
 
     public static BotAccessibilityService getInstance() {
         return instance;
@@ -84,17 +85,25 @@ public class BotAccessibilityService extends AccessibilityService {
         gestureInFlight = false;
     }
 
+    public boolean isBusy(long now) {
+        if (!gestureInFlight) {
+            return false;
+        }
+        if (now - gestureStartMs >= 720L) {
+            gestureInFlight = false;
+            return false;
+        }
+        return true;
+    }
+
     public void applyDecision(ShellyBrain.Decision d, int screenW, int screenH, BotConfig cfg) {
         if (d == null || !d.active || screenW < 100 || screenH < 100) {
             return;
         }
 
         long now = SystemClock.uptimeMillis();
-        if (gestureInFlight) {
-            if (now - gestureStartMs < 880L) {
-                return;
-            }
-            gestureInFlight = false;
+        if (isBusy(now)) {
+            return;
         }
 
         int w = Math.max(screenW, screenH);
@@ -105,14 +114,14 @@ public class BotAccessibilityService extends AccessibilityService {
             return;
         }
 
-        // Rapid double-tap attack spam when standing point-blank on a Power Cube box with clear radar
+        // Clean rapid single auto-tap when standing point-blank on a Power Cube box;
+        // completion callback immediately schedules the next tap (~210ms cadence matching Shelly's max fire rate)
         if (d.spamAttack && !d.fireSuper && !d.tapGadget && !d.tapHyper && Math.hypot(d.moveX, d.moveY) <= 0.08f) {
             float ax = clamp(cfg.attackX * w, 24f, w - 24f);
             float ay = clamp(cfg.attackY * h, 24f, h - 24f);
             GestureDescription.Builder sb = new GestureDescription.Builder();
             addQuickTapStroke(sb, ax, ay, w, h, 0L);
-            addQuickTapStroke(sb, ax + 1f, ay + 1f, w, h, 75L);
-            sendGesture(sb.build(), now);
+            sendGesture(sb.build(), now, true);
             return;
         }
 
@@ -124,10 +133,10 @@ public class BotAccessibilityService extends AccessibilityService {
 
         GestureDescription.Builder builder = new GestureDescription.Builder();
 
-        // Long steady hold (740ms) for map navigation so Shelly runs across the map without stuttering;
-        // agile hold (440ms) during active combat dodging/strafing
-        long moveDur = d.longHoldMove ? 740L : 440L;
-        int rimLoops = d.longHoldMove ? 34 : 20;
+        // Snappy 210ms hold in point-blank combat so Shelly fires every ~225ms while dodging;
+        // 270ms agile hold for dodging/unstuck; 460ms steady hold for smooth open-map roaming
+        long moveDur = d.closeCombatMove ? 210L : (d.longHoldMove ? 460L : 270L);
+        int rimLoops = d.closeCombatMove ? 10 : (d.longHoldMove ? 20 : 12);
 
         if (wantMove) {
             float cx = clamp(cfg.moveX * w, 24f, w - 24f);
@@ -150,9 +159,9 @@ public class BotAccessibilityService extends AccessibilityService {
         }
 
         if (d.tapHyper) {
-            addQuickTapStroke(builder, d.hyperX * w, d.hyperY * h, w, h, wantMove ? 30L : 0L);
+            addQuickTapStroke(builder, d.hyperX * w, d.hyperY * h, w, h, wantMove ? 20L : 0L);
         } else if (d.tapGadget) {
-            addQuickTapStroke(builder, d.gadgetX * w, d.gadgetY * h, w, h, wantMove ? 30L : 0L);
+            addQuickTapStroke(builder, d.gadgetX * w, d.gadgetY * h, w, h, wantMove ? 20L : 0L);
         } else if (d.fireSuper || d.fireAttack) {
             float ax = clamp((d.fireSuper ? d.superX : cfg.attackX) * w, 24f, w - 24f);
             float ay = clamp((d.fireSuper ? d.superY : cfg.attackY) * h, 24f, h - 24f);
@@ -160,22 +169,22 @@ public class BotAccessibilityService extends AccessibilityService {
 
             Path fp = new Path();
             fp.moveTo(ax, ay);
-            long fireStart = wantMove ? 35L : 0L;
+            long fireStart = wantMove ? 20L : 0L;
             long fireDur;
             if (d.autoTapAim) {
                 fp.lineTo(ax + 3f, ay + 3f);
-                fireDur = 52L;
+                fireDur = 65L;
             } else {
                 float fx = clamp(ax + d.aimDx * arad, 18f, w - 18f);
                 float fy = clamp(ay + d.aimDy * arad, 18f, h - 18f);
                 fp.lineTo(fx, fy);
                 fp.lineTo(clamp(fx + d.aimDx * 4f, 16f, w - 16f), clamp(fy + d.aimDy * 4f, 16f, h - 16f));
-                fireDur = 105L;
+                fireDur = 95L;
             }
             builder.addStroke(new GestureDescription.StrokeDescription(fp, fireStart, fireDur));
         }
 
-        sendGesture(builder.build(), now);
+        sendGesture(builder.build(), now, false);
     }
 
     private void addQuickTapStroke(GestureDescription.Builder builder,
@@ -185,7 +194,7 @@ public class BotAccessibilityService extends AccessibilityService {
         Path p = new Path();
         p.moveTo(x, y);
         p.lineTo(x + 2.5f, y + 2.5f);
-        builder.addStroke(new GestureDescription.StrokeDescription(p, startMs, 50L));
+        builder.addStroke(new GestureDescription.StrokeDescription(p, startMs, 65L));
     }
 
     private void dispatchUiButtonTap(float rawX, float rawY, int w, int h) {
@@ -196,22 +205,25 @@ public class BotAccessibilityService extends AccessibilityService {
         p.lineTo(x + 0.5f, y + 0.5f);
         GestureDescription.Builder b = new GestureDescription.Builder();
         b.addStroke(new GestureDescription.StrokeDescription(p, 0L, 85L));
-        sendGesture(b.build(), SystemClock.uptimeMillis());
+        sendGesture(b.build(), SystemClock.uptimeMillis(), false);
     }
 
-    private void sendGesture(GestureDescription gd, long now) {
+    private void sendGesture(GestureDescription gd, long now, boolean isSpamTap) {
         try {
             gestureInFlight = true;
             gestureStartMs = now;
+            lastGestureWasSpamTap = isSpamTap;
             boolean accepted = dispatchGesture(gd, new GestureResultCallback() {
                 @Override
                 public void onCompleted(GestureDescription gestureDescription) {
                     gestureInFlight = false;
+                    OverlayBotService.notifyGestureCompleted(lastGestureWasSpamTap);
                 }
 
                 @Override
                 public void onCancelled(GestureDescription gestureDescription) {
                     gestureInFlight = false;
+                    OverlayBotService.notifyGestureCompleted(false);
                 }
             }, null);
             if (!accepted) {
