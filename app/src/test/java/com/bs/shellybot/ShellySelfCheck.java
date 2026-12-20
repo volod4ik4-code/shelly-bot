@@ -20,7 +20,8 @@ public final class ShellySelfCheck {
         testRecordedShowdownVideoFrames();
         testSecondVideoAndAfkMode();
         testPointBlankRapidFireBoxSpamAndObstacleAvoidance();
-        System.out.println("ALL SHELLY v2.3 SHOWDOWN PRO SELF-CHECKS PASSED");
+        testMultiThemeBushAndInBushDetection();
+        System.out.println("ALL SHELLY v2.4 SHOWDOWN PRO SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -407,6 +408,43 @@ public final class ShellySelfCheck {
         assertTrue("Обхід стіни".equals(du.status) && Math.abs(du.moveY) > 0.65f,
                 "Must detect wall stuck via cameraMoved=false even when enemy is behind wall! status="
                         + du.status + " move=(" + du.moveX + "," + du.moveY + ")");
+    }
+
+    private static void testMultiThemeBushAndInBushDetection() throws Exception {
+        BotConfig cfg = new BotConfig();
+        cfg.botEnabled = true;
+        int w = 320, h = 144;
+
+        // 1. Desert Showdown map: sandy floor (0xFFE4C696) + wooden crate (0xFFD98738) + golden-yellow bush (0xFFD8BE26)
+        int[] desert = new int[w * h];
+        Arrays.fill(desert, 0xFFE4C696);
+        fillRect(desert, w, h, 0.48f, 0.40f, 0.52f, 0.42f, 0xFF59FF39); // Shelly HP bar
+        fillRect(desert, w, h, 0.25f, 0.35f, 0.33f, 0.48f, 0xFFD98738); // wooden crate (must NOT be bush)
+        fillRect(desert, w, h, 0.60f, 0.30f, 0.72f, 0.46f, 0xFFD8BE26); // desert golden-yellow bush!
+        ShellyVision.Observation oDes = new ShellyVision().analyze(desert, w, h, cfg);
+        assertTrue(oDes.hasBush && oDes.bushX > 0.58f && oDes.bushX < 0.74f && !oDes.inBush,
+                "Desert golden-yellow bush must be detected at x~0.66 without confusing sand/crate; hasBush="
+                        + oDes.hasBush + " bx=" + oDes.bushX + " inBush=" + oDes.inBush);
+
+        // 2. Shelly standing INSIDE a 50% semi-transparent faded teal bush (0xFF2F697D blended over dark floor)
+        int[] faded = new int[w * h];
+        Arrays.fill(faded, 0xFF422C4E);
+        fillRect(faded, w, h, 0.48f, 0.40f, 0.52f, 0.42f, 0xFF59FF39); // Shelly HP bar -> self=(0.50, 0.49)
+        fillRect(faded, w, h, 0.41f, 0.42f, 0.59f, 0.58f, 0xFF2F697D); // 50% semi-transparent teal bush around feet
+        ShellyVision.Observation oIn = new ShellyVision().analyze(faded, w, h, cfg);
+        assertTrue(oIn.inBush, "Shelly standing inside 50% faded teal bush must report inBush=true!");
+
+        // 3. Real frames: f_01 (classic green bush) & f_006 (teal bush) must detect hasBush=true!
+        File f01 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/video_frames/f_01.jpg");
+        File f06 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run2_frames/f_006.jpg");
+        if (f01.exists()) {
+            ShellyVision.Observation o01 = analyzeImageFile(new ShellyVision(), f01, cfg);
+            assertTrue(o01.hasBush, "f_01: classic green bush must be detected!");
+        }
+        if (f06.exists()) {
+            ShellyVision.Observation o06 = analyzeImageFile(new ShellyVision(), f06, cfg);
+            assertTrue(o06.hasBush && !o06.inBush, "f_006: teal Showdown bush must be detected (not inBush yet)!");
+        }
     }
 
     private static ShellyVision.Observation analyzeImageFile(ShellyVision vision, File file, BotConfig cfg) throws Exception {

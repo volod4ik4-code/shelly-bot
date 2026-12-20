@@ -94,6 +94,14 @@ public final class RadarOverlayView extends View {
             int pct = Math.round(o.boxRange * 100f);
             canvas.drawText("БАНКА " + pct + "% [" + o.ammoCount + " патр]",
                     bx - 65f, Math.max(30f, by - 24f), textPaint);
+        } else if (o.inBush) {
+            canvas.drawText("🌿 В КУЩАХ", sx - 55f, Math.max(30f, sy - 42f), textPaint);
+        } else if (o.hasBush) {
+            float gx = o.bushX * w;
+            float gy = o.bushY * h;
+            canvas.drawCircle(gx, gy, 16f, outerConePaint);
+            canvas.drawLine(sx, sy, gx, gy, outerConePaint);
+            canvas.drawText("🌿 КУЩ", gx - 35f, Math.max(30f, gy - 20f), textPaint);
         }
     }
 }

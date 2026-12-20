@@ -64,6 +64,8 @@ public final class ShellyVision {
 
         public boolean hasBush;
         public boolean inBush;
+        public float bushX;
+        public float bushY;
         public float bushDx;
         public float bushDy;
 
@@ -78,6 +80,7 @@ public final class ShellyVision {
     private final int[] prevProj = new int[GRID_W * GRID_H];
     private final int[] prevLuma = new int[GRID_W * GRID_H];
     private final int[] currLuma = new int[GRID_W * GRID_H];
+    private final boolean[] bushGrid = new boolean[GRID_W * GRID_H];
     private boolean hasPrevFrame = false;
 
     private float trackedSelfX = 0.50f;
@@ -237,9 +240,9 @@ public final class ShellyVision {
         float motionAccum = 0f;
         int motionSamples = 0;
         float bestThreatDist = 9f;
-        float bestBushDist = 9f;
         int nearBushHits = 0;
         int nearGasHits = 0;
+        java.util.Arrays.fill(bushGrid, false);
 
         for (int gy = 0; gy < GRID_H; gy++) {
             int py = Math.min(height - 1, gy * stepY + stepY / 2);
@@ -302,20 +305,10 @@ public final class ShellyVision {
                     float wgt = (0.70f - range) * 0.60f;
                     obs.waterPushX -= (dx / Math.max(0.04f, range)) * wgt;
                     obs.waterPushY -= (dy / Math.max(0.04f, range)) * wgt;
-                } else {
-                    // Map bushes: classic green RGB(51, 189, 50) OR dark teal Showdown bushes
-                    boolean classicBush = g > 135 && g < 205 && r >= 28 && r < 110 && b < 95
-                            && (g - r) > 55 && (g - b) > 55;
-                    boolean tealBush = g > 125 && g < 195 && b > 115 && b < 185 && r < 75 && (g - r) > 65;
-                    if (classicBush || tealBush) {
-                        if (range < 0.28f) nearBushHits++;
-                        if (range > 0.10f && range < bestBushDist) {
-                            bestBushDist = range;
-                            obs.hasBush = true;
-                            obs.bushDx = dx;
-                            obs.bushDy = dy;
-                        }
-                    }
+                } else if (!isAcidRiver && !isBlueWater && isBushPixel(r, g, b, false)) {
+                    // Multi-theme Showdown bushes (classic green, spooky teal, desert golden-yellow/olive)
+                    bushGrid[idx] = true;
+                    if (range < 0.32f) nearBushHits++;
                 }
 
                 // Fast incoming enemy projectile detection
@@ -336,7 +329,7 @@ public final class ShellyVision {
         obs.cameraMoved = !hasPrevFrame || detectCameraScroll();
         System.arraycopy(currLuma, 0, prevLuma, 0, currLuma.length);
         hasPrevFrame = true;
-        obs.inBush = nearBushHits >= 2;
+        resolveBushClusterAndInBush(argb, width, height, stepX, stepY, nearBushHits, obs);
         obs.inPoisonGas = nearGasHits >= 2;
         obs.arenaMotion = motionSamples > 0 ? (motionAccum / motionSamples) : 4.0f;
 
@@ -681,6 +674,112 @@ public final class ShellyVision {
             }
         }
         return (bestDx != 0 || bestDy != 0) && zeroSad > 0L && (bestSad * 100L) < (zeroSad * 88L);
+    }
+
+    // Multi-theme Brawl Stars Showdown bush classifier:
+    // Covers classic green grass, spooky/mortuary teal bushes, desert golden-yellow/olive bushes,
+    // and 50%-transparent faded bushes when Shelly stands inside them.
+    private static boolean isBushPixel(int r, int g, int b, boolean allowFaded) {
+        // Never treat neon-green acid rivers or pastel mint poison gas as bushes
+        if (g > 185 && r < 72 && b > 35 && b < 115 && (g - r) > 130 && (g - b) > 95) return false;
+        if (g > 205 && r > 118 && r < 198 && b > 105 && b < 178 && (g - r) > 42 && (g - b) > 52) return false;
+        // Never treat blue water ponds as bushes
+        if (b > g + 22 && b > 150 && r < 95 && (b - r) > 95) return false;
+
+        if (!allowFaded) {
+            boolean greenBush = g > 108 && g < 220 && r >= 15 && r < 130 && b < 115
+                    && (g - r) > 36 && (g - b) > 36;
+            boolean tealBush = g > 88 && g < 205 && b > 80 && b < 198 && r < 88
+                    && (g - r) > 38 && (b - r) > 28 && (b - g) <= 22;
+            boolean desertBush = r > 150 && r < 248 && g > 140 && g < 235 && b < 85
+                    && Math.abs(r - g) <= 42 && (g - b) > 80 && (r - b) > 80;
+            return greenBush || tealBush || desertBush;
+        }
+        // Faded/semi-transparent bush pixels blended over dark or sandy floor when player is inside
+        boolean fadedGreen = g > 85 && g < 215 && r < 145 && b < 125
+                && (g - r) > 22 && (g - b) > 20;
+        boolean fadedTeal = g > 72 && g < 205 && b > 68 && b < 198 && r < 96
+                && (g - r) > 22 && (b - r) > 18 && (b - g) <= 24;
+        boolean fadedDesert = r > 135 && r < 245 && g > 125 && g < 232 && b < 100
+                && Math.abs(r - g) <= 45 && (g - b) > 52 && (r - b) > 52;
+        return fadedGreen || fadedTeal || fadedDesert;
+    }
+
+    private void resolveBushClusterAndInBush(int[] argb, int width, int height,
+                                             int stepX, int stepY, int nearBushHits, Observation obs) {
+        // 1. Find nearest real bush CLUSTER (>=1 adjacent bush neighbor) and aim at its 3x3 center
+        float bestDist = 9f;
+        int bestGx = -1;
+        int bestGy = -1;
+        for (int gy = 1; gy < GRID_H - 1; gy++) {
+            int py = Math.min(height - 1, gy * stepY + stepY / 2);
+            float ny = py / (float) height;
+            for (int gx = 1; gx < GRID_W - 1; gx++) {
+                int idx = gy * GRID_W + gx;
+                if (!bushGrid[idx]) continue;
+                int neighbors = (bushGrid[idx - 1] ? 1 : 0) + (bushGrid[idx + 1] ? 1 : 0)
+                        + (bushGrid[idx - GRID_W] ? 1 : 0) + (bushGrid[idx + GRID_W] ? 1 : 0);
+                if (neighbors < 1) continue;
+                int px = Math.min(width - 1, gx * stepX + stepX / 2);
+                float nx = px / (float) width;
+                float dx = nx - obs.selfX;
+                float dy = ny - obs.selfY;
+                float range = computeShellyRange(dx, dy);
+                if (range > 0.14f && range < bestDist) {
+                    bestDist = range;
+                    bestGx = gx;
+                    bestGy = gy;
+                }
+            }
+        }
+        if (bestGx >= 0) {
+            float sumX = 0f;
+            float sumY = 0f;
+            int cnt = 0;
+            for (int oy = -2; oy <= 2; oy++) {
+                int gy = bestGy + oy;
+                if (gy < 0 || gy >= GRID_H) continue;
+                for (int ox = -2; ox <= 2; ox++) {
+                    int gx = bestGx + ox;
+                    if (gx < 0 || gx >= GRID_W || !bushGrid[gy * GRID_W + gx]) continue;
+                    int px = Math.min(width - 1, gx * stepX + stepX / 2);
+                    int py = Math.min(height - 1, gy * stepY + stepY / 2);
+                    sumX += px / (float) width;
+                    sumY += py / (float) height;
+                    cnt++;
+                }
+            }
+            if (cnt > 0) {
+                obs.hasBush = true;
+                obs.bushX = sumX / cnt;
+                obs.bushY = sumY / cnt;
+                obs.bushDx = obs.bushX - obs.selfX;
+                obs.bushDy = obs.bushY - obs.selfY;
+            }
+        }
+
+        // 2. Dense ring scan around Shelly's feet (tolerating 50% semi-transparent bushes when hidden inside!)
+        int ringHits = 0;
+        int ringTotal = 0;
+        int x0 = clampInt((int) ((obs.selfX - 0.082f) * width), 0, width - 1);
+        int x1 = clampInt((int) ((obs.selfX + 0.082f) * width), 0, width - 1);
+        int y0 = clampInt((int) ((obs.selfY - 0.060f) * height), 0, height - 1);
+        int y1 = clampInt((int) ((obs.selfY + 0.075f) * height), 0, height - 1);
+        for (int y = y0; y <= y1; y += 2) {
+            float dy = (y / (float) height) - obs.selfY;
+            int row = y * width;
+            for (int x = x0; x <= x1; x += 2) {
+                float dx = (x / (float) width) - obs.selfX;
+                // Exclude Shelly's own body & neon-green foot ring directly at center
+                if (Math.abs(dx) < 0.028f && dy > -0.045f && dy < 0.038f) continue;
+                ringTotal++;
+                int c = argb[row + x];
+                if (isBushPixel((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, true)) {
+                    ringHits++;
+                }
+            }
+        }
+        obs.inBush = nearBushHits >= 2 || (ringTotal > 0 && (ringHits / (float) ringTotal) >= 0.16f);
     }
 
     private static boolean isInsideOverlay(float nx, float ny, BotConfig cfg) {

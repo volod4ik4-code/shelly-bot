@@ -83,6 +83,7 @@ public final class ShellyBrain {
     private float prevSelfX = 0.50f;
     private float prevSelfY = 0.50f;
     private long boxStickUntilMs = 0L;
+    private long bushHoldUntilMs = 0L;
     private long lastAfkNudgeMs = 0L;
     private int afkNudgeSign = 1;
 
@@ -435,6 +436,9 @@ public final class ShellyBrain {
             return "Відхід у кущі";
         }
         if (obs.inBush) {
+            bushHoldUntilMs = nowMs + 1200L;
+        }
+        if (obs.inBush || nowMs < bushHoldUntilMs) {
             out.moveX = 0f;
             out.moveY = 0f;
             out.longHoldMove = false;
@@ -465,8 +469,11 @@ public final class ShellyBrain {
                 }
             }
         }
-        // Main AFK rule: sit quietly inside bush (tiny anti-AFK-kick nudge every 11s to avoid inactivity disconnect)
+        // Main AFK rule: sit quietly inside bush (with 1200ms hold hysteresis + 11s anti-AFK-kick nudge)
         if (obs.inBush) {
+            bushHoldUntilMs = nowMs + 1200L;
+        }
+        if (obs.inBush || nowMs < bushHoldUntilMs) {
             if (lastAfkNudgeMs == 0L) {
                 lastAfkNudgeMs = nowMs;
             }
