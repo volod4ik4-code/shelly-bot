@@ -21,9 +21,9 @@ public final class ShellySelfCheck {
         testSecondVideoAndAfkMode();
         testPointBlankRapidFireBoxSpamAndObstacleAvoidance();
         testMultiThemeBushAndInBushDetection();
-        testTextMapAStarAndScriptEngine();
+        testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v4.0 PylaAI ONNX + A* SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v4.1 PylaAI ONNX + A* SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -481,7 +481,7 @@ public final class ShellySelfCheck {
                         + dStay.moveX + "," + dStay.moveY + ") st=" + dStay.status);
     }
 
-    private static void testTextMapAStarAndScriptEngine() throws Exception {
+    private static void testTextMapAndAStar() throws Exception {
         // 1. Real frame f_016 (wall directly below Shelly, open corridor upward, bush inside arena):
         //    TextMap must calibrate dark purple floor, mark bottom wall as '#', and A* for AFK must route UP (dirY < 0), NOT into wall!
         File f16 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run2_frames/f_016.jpg");
@@ -533,27 +533,6 @@ public final class ShellySelfCheck {
         TextMapEngine.PathStep psW = eng.findPath(st, 1, 0, 0, 2.22f);
         assertTrue(psW.found && psW.dirY < -0.25f,
                 "A* must route around '~' water to reach bush!");
-
-        // 3. Text Script Engine: custom script parses and drives ShellyBrain decisions cleanly
-        BotConfig scCfg = new BotConfig();
-        scCfg.botEnabled = true;
-        scCfg.useCustomScript = true;
-        scCfg.customScriptText = BotScriptEngine.getDefaultScript(BotConfig.Mode.AFK);
-        ShellyBrain scBrain = new ShellyBrain();
-
-        ShellyVision.Observation scObs = new ShellyVision.Observation();
-        scObs.inMatch = true;
-        scObs.inBush = true;
-        ShellyBrain.Decision dWait = scBrain.decide(scObs, scCfg, 2.22f, 2000L);
-        assertTrue(dWait.moveX == 0f && dWait.moveY == 0f && !dWait.fireAttack,
-                "AFK text script inside bush must wait still; st=" + dWait.status);
-
-        scObs.hasEnemy = true;
-        scObs.enemyDx = 0.08f;
-        scObs.enemyRange = 0.35f;
-        scObs.superReady = true;
-        ShellyBrain.Decision dAmbush = scBrain.decide(scObs, scCfg, 2.22f, 2500L);
-        assertTrue(dAmbush.fireSuper, "AFK text script must fire Super when enemy enters <=45 range with LOS!");
     }
 
     private static void testPylaOnnxNeuralEngineOnRealFrames() throws Exception {

@@ -52,8 +52,6 @@ public final class ShellyBrain {
     }
 
     private final TextMapEngine pathfinder = new TextMapEngine();
-    private String cachedScriptSource = null;
-    private java.util.List<BotScriptEngine.Rule> cachedRules = null;
 
     private float virtualAmmo = 3.0f;
     private long lastTickMs = 0L;
@@ -219,10 +217,6 @@ public final class ShellyBrain {
 
         boolean hyperActive = nowMs < hyperActiveUntilMs;
         boolean gadgetActive = nowMs < gadgetActiveUntilMs;
-
-        if (cfg.useCustomScript && cfg.customScriptText != null && !cfg.customScriptText.trim().isEmpty()) {
-            return decideWithTextScript(obs, cfg, aspect, hyperActive, gadgetActive, sittingInBush, spammingCloseBox, nowMs, d);
-        }
 
         float mx;
         float my;
@@ -836,135 +830,6 @@ public final class ShellyBrain {
         out.moveX = vx;
         out.moveY = vy;
         out.longHoldMove = true;
-    }
-
-    private Decision decideWithTextScript(ShellyVision.Observation obs, BotConfig cfg, float aspect,
-                                          boolean hyperActive, boolean gadgetActive,
-                                          boolean sittingInBush, boolean spammingCloseBox,
-                                          long nowMs, Decision d) {
-        if (!cfg.customScriptText.equals(cachedScriptSource) || cachedRules == null) {
-            cachedScriptSource = cfg.customScriptText;
-            cachedRules = BotScriptEngine.parse(cfg.customScriptText);
-        }
-        int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
-        BotScriptEngine.ScriptOutput so = BotScriptEngine.evaluate(
-                cachedRules, obs, sittingInBush, spammingCloseBox, liveAmmo);
-
-        float mx = 0f;
-        float my = 0f;
-        String act = so.moveAction == null ? "" : so.moveAction;
-        if ("flee_gas".equals(act)) {
-            mx = obs.hazardPushX * aspect;
-            my = obs.hazardPushY;
-            d.longHoldMove = true;
-            d.status = "📜 Вихід із газу!";
-        } else if ("wait_bush".equals(act) || "wait".equals(act)) {
-            if (lastAfkNudgeMs == 0L) lastAfkNudgeMs = nowMs;
-            if ((nowMs - lastAfkNudgeMs) >= 11000L) {
-                lastAfkNudgeMs = nowMs;
-                afkNudgeSign = -afkNudgeSign;
-                mx = (float) afkNudgeSign;
-                d.afkMicroNudge = true;
-                d.status = "📜 Анти-кік";
-            } else {
-                d.status = "📜 Чекаю в кущах";
-            }
-        } else if ("spam_box".equals(act)) {
-            if (obs.hasPowerBox && obs.boxRange > 0.44f) {
-                applyPowerBoxFarmMove(obs, aspect, d);
-                mx = d.moveX;
-                my = d.moveY;
-            }
-            d.spamAttack = true;
-            d.fireAttack = true;
-            d.autoTapAim = true;
-            lastFireMs = nowMs;
-            d.status = "📜 Спам банки!";
-        } else if ("path_bush".equals(act)) {
-            if (obs.scene != null && obs.scene.calibrated) {
-                TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 1, 0, 0, aspect);
-                if (ps.found) {
-                    mx = ps.dirX;
-                    my = ps.dirY;
-                    d.closeCombatMove = ps.steps <= 4;
-                }
-            }
-            if (mx == 0f && my == 0f && obs.hasBush) {
-                mx = obs.bushDx * aspect;
-                my = obs.bushDy;
-            }
-            d.status = "📜 A* у кущ";
-        } else if ("path_box".equals(act) && obs.hasPowerBox) {
-            applyPowerBoxFarmMove(obs, aspect, d);
-            mx = d.moveX;
-            my = d.moveY;
-            d.status = "📜 A* до банки";
-        } else if (("path_enemy".equals(act) || "rush_enemy".equals(act) || "orbit_enemy".equals(act)) && obs.hasEnemy) {
-            computeRushMove(obs, cfg, aspect, hyperActive, nowMs, d);
-            mx = d.moveX;
-            my = d.moveY;
-            d.closeCombatMove = obs.enemyRange <= 0.55f;
-            d.status = "📜 A* атака";
-        } else if ("flee_enemy".equals(act) && obs.hasEnemy) {
-            setRetreatVector(obs, aspect, d);
-            mx = d.moveX;
-            my = d.moveY;
-            d.status = "📜 Відхід";
-        } else if ("path_center".equals(act)) {
-            if (obs.scene != null && obs.scene.calibrated) {
-                TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 3, TextMapEngine.GW / 2, TextMapEngine.GH / 2, aspect);
-                if (ps.found) { mx = ps.dirX; my = ps.dirY; }
-            }
-            if (mx == 0f && my == 0f) {
-                mx = (0.50f - obs.selfX) * aspect;
-                my = 0.50f - obs.selfY;
-            }
-            d.status = "📜 A* до центру";
-        } else {
-            setCommittedMapRoam(obs, aspect, nowMs, d);
-            mx = d.moveX;
-            my = d.moveY;
-            d.status = "📜 A* пошук";
-        }
-
-        float mag = (float) Math.hypot(mx, my);
-        if (mag > 0.08f) {
-            d.moveX = mx / mag;
-            d.moveY = my / mag;
-            lastMoveX = d.moveX;
-            lastMoveY = d.moveY;
-            commandedMoveLastTick = true;
-        } else {
-            d.moveX = 0f;
-            d.moveY = 0f;
-            commandedMoveLastTick = false;
-        }
-
-        if (obs.hasEnemy && (so.wantHyper || so.wantGadget || so.wantSuper || so.wantAttack)) {
-            float leadDx = (obs.enemyDx + obs.enemyVelX * 1.5f) * aspect;
-            float leadDy = (obs.enemyDy + obs.enemyVelY * 1.5f);
-            float am = (float) Math.hypot(leadDx, leadDy);
-            d.aimDx = am > 0.001f ? leadDx / am : 1f;
-            d.aimDy = am > 0.001f ? leadDy / am : 0f;
-            d.autoTapAim = !cfg.aimSwipe || obs.enemyRange <= 0.52f;
-            if (so.wantHyper && cfg.autoHyper && obs.hyperReady && (nowMs - lastHyperMs) > 4500L) {
-                d.tapHyper = true;
-                lastHyperMs = nowMs;
-                hyperActiveUntilMs = nowMs + 5000L;
-            } else if (so.wantGadget && cfg.autoGadget && obs.gadgetReady && (nowMs - lastGadgetMs) > 6500L) {
-                d.tapGadget = true;
-                lastGadgetMs = nowMs;
-                gadgetActiveUntilMs = nowMs + 5000L;
-            } else if (so.wantSuper && cfg.autoSuper && obs.superReady && (nowMs - lastFireMs) >= 190L) {
-                d.fireSuper = true;
-                lastFireMs = nowMs;
-            } else if (so.wantAttack && (nowMs - lastFireMs) >= 190L) {
-                d.fireAttack = true;
-                virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
-                lastFireMs = nowMs;
-            }
-        }
-        return d;
     }
 
     private Decision decideBlindFallback(BotConfig cfg, long nowMs) {

@@ -872,18 +872,6 @@ public class OverlayBotService extends Service {
                     }
                 }));
 
-        body.addView(makeSwitch("📜 Свій текстовий скрипт (з додатку)", cfg.useCustomScript,
-                new CompoundButton.OnCheckedChangeListener() {
-                    @Override
-                    public void onCheckedChanged(CompoundButton b, boolean checked) {
-                        cfg.useCustomScript = checked;
-                        if (checked && (cfg.customScriptText == null || cfg.customScriptText.trim().isEmpty())) {
-                            cfg.customScriptText = BotScriptEngine.getDefaultScript(cfg.mode);
-                        }
-                        cfg.save(OverlayBotService.this);
-                    }
-                }));
-
         body.addView(makeSwitch("Інтенсивне ухиляння від куль", cfg.highDodge,
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override
