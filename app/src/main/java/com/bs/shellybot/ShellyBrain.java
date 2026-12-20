@@ -829,8 +829,9 @@ public final class ShellyBrain {
         d.aimDy = mag > 0.001f ? (ady / mag) : 0f;
         d.autoTapAim = true;
 
-        // PylaAI Hypercharge rule: pop independently whenever ready in combat (<=0.85), never wait for Super!
-        if (cfg.autoHyper && obs.hyperReady && obs.enemyRange <= 0.85f && (nowMs - lastHyperMs) > 4500L) {
+        // Hypercharge rule: press ONLY when Super is also ready AND enemy is inside small radius (<=45% KILL_ZONE_RANGE)!
+        if (cfg.autoHyper && obs.hyperReady && obs.superReady
+                && obs.enemyRange <= KILL_ZONE_RANGE && (nowMs - lastHyperMs) > 4500L) {
             d.tapHyper = true;
             lastHyperMs = nowMs;
             hyperActiveUntilMs = nowMs + 5000L;
@@ -973,8 +974,9 @@ public final class ShellyBrain {
 
         boolean wallBlockingShot = obs.scene != null && obs.scene.calibrated && !obs.scene.enemyLos;
 
-        // 1. Purple Hypercharge: pop when closing into kill range (<=0.78) so speed boost + Double Barrel Super land point-blank!
-        if (cfg.autoHyper && obs.hyperReady && (nowMs - lastHyperMs) > 4500L && obs.enemyRange <= 0.78f) {
+        // 1. Purple Hypercharge: press ONLY when Super is also ready AND enemy is inside small radius (<=45% KILL_ZONE_RANGE)!
+        if (cfg.autoHyper && obs.hyperReady && obs.superReady
+                && obs.enemyRange <= KILL_ZONE_RANGE && (nowMs - lastHyperMs) > 4500L) {
             d.tapHyper = true;
             lastHyperMs = nowMs;
             hyperActiveUntilMs = nowMs + 5000L;

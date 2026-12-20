@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v6.1 ASH-SELF-FIX + HYPER/SUPER + LOADING-GUARD + FUSED-GAS + A* SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v6.2 HYPER-ONLY-WITH-SUPER-IN-SMALL-RING SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -831,9 +831,15 @@ public final class ShellySelfCheck {
             pylaFight.enemyRange = 0.65f;
             pylaFight.superReady = true;
             pylaFight.hyperReady = true;
+            ShellyBrain.Decision dpOuter = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 4800L);
+            assertTrue(dpOuter.moveX > 0.5f && !dpOuter.tapHyper,
+                    "Hypercharge must NOT press outside small radius (0.65 > 0.45); moveX=" + dpOuter.moveX);
+
+            pylaFight.enemyDx = 0.245f * 0.40f;
+            pylaFight.enemyRange = 0.40f; // inside small radius (<=0.45) WITH Super ready -> pop Hypercharge first!
             ShellyBrain.Decision dp1 = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 5000L);
-            assertTrue(dp1.moveX > 0.5f && dp1.tapHyper,
-                    "PYLA_AI mode must approach (>0.42) and pop Hypercharge before Super in range; moveX=" + dp1.moveX);
+            assertTrue(dp1.tapHyper,
+                    "PYLA_AI mode must pop Hypercharge inside small radius (<=0.45) when Super is also ready!");
 
             pylaFight.hyperReady = false;
             ShellyBrain.Decision dp2 = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 5300L);
@@ -903,7 +909,7 @@ public final class ShellySelfCheck {
                 assertTrue(gas055 == 0, "run5 v_055 (acid canals, zero poison gas) must have 0 gas 'X' cells, got " + gas055);
             }
 
-            // 7. PYLA_AI independent Hypercharge (even when superReady==false!), low-HP safe spacing, cube under fire, & A* around walls!
+            // 7. Hypercharge requires BOTH Super ready AND enemy inside small radius (<=0.45) in all modes!
             ShellyBrain hypBrain = new ShellyBrain();
             ShellyVision.Observation hypNoSup = new ShellyVision.Observation();
             hypNoSup.inMatch = true;
@@ -913,7 +919,11 @@ public final class ShellySelfCheck {
             hypNoSup.enemyDx = 0.245f * 0.40f;
             hypNoSup.enemyRange = 0.40f;
             ShellyBrain.Decision dHypOnly = hypBrain.decide(hypNoSup, pylaCfg, 2.22f, 8000L);
-            assertTrue(dHypOnly.tapHyper, "PYLA_AI must activate ready Hypercharge even when Super is NOT charged!");
+            assertTrue(!dHypOnly.tapHyper, "Hypercharge must NOT activate when Super is NOT ready!");
+
+            hypNoSup.superReady = true;
+            ShellyBrain.Decision dHypWithSup = hypBrain.decide(hypNoSup, pylaCfg, 2.22f, 8300L);
+            assertTrue(dHypWithSup.tapHyper, "Hypercharge MUST activate when Super is ready AND enemy is in small radius (<=0.45)!");
 
             // Low-HP (<50%) in PYLA_AI must back off from enemy at 0.65 instead of rushing into melee!
             ShellyBrain lowMoveBrain = new ShellyBrain();
