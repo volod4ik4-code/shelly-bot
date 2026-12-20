@@ -45,6 +45,9 @@ public final class RadarOverlayView extends View {
     private ShellyBrain.Decision dec;
     private String pylaStatus = "";
     private boolean botActive = false;
+    private int screenFullW = 0;
+    private int screenFullH = 0;
+    private final int[] winLoc = new int[2];
 
     public RadarOverlayView(Context context) {
         super(context);
@@ -127,28 +130,45 @@ public final class RadarOverlayView extends View {
 
     public void updateTelemetry(ShellyVision.Observation obs, ShellyBrain.Decision dec,
                                 String pylaStatus, boolean botActive) {
+        updateTelemetry(obs, dec, pylaStatus, botActive, 0, 0);
+    }
+
+    public void updateTelemetry(ShellyVision.Observation obs, ShellyBrain.Decision dec,
+                                String pylaStatus, boolean botActive, int fullW, int fullH) {
         this.obs = obs;
         this.dec = dec;
         this.pylaStatus = pylaStatus != null ? pylaStatus : "";
         this.botActive = botActive;
+        this.screenFullW = fullW;
+        this.screenFullH = fullH;
         postInvalidate();
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        int w = getWidth();
-        int h = getHeight();
-        if (w < 50 || h < 50) return;
+        int vw = getWidth();
+        int vh = getHeight();
+        if (vw < 50 || vh < 50) return;
+
+        // Align normalized MediaProjection coordinates pixel-for-pixel with physical screen (immune to camera notch shift!)
+        getLocationOnScreen(winLoc);
+        int w = (screenFullW > 100 && Math.abs(screenFullW - vw) < screenFullW / 2) ? screenFullW : vw;
+        int h = (screenFullH > 100 && Math.abs(screenFullH - vh) < screenFullH / 2) ? screenFullH : vh;
+        float offX = -winLoc[0];
+        float offY = -winLoc[1];
 
         BotConfig cfg = BotConfig.get();
         ShellyVision.Observation o = this.obs;
         ShellyBrain.Decision d = this.dec;
 
         if (o == null || o.blindFallback) {
-            drawWaitingBanner(canvas, w, h, cfg);
+            drawWaitingBanner(canvas, vw, vh, cfg);
             return;
         }
+
+        canvas.save();
+        canvas.translate(offX, offY);
 
         float sx = o.selfX * w;
         float sy = o.selfY * h;
@@ -315,6 +335,7 @@ public final class RadarOverlayView extends View {
                 w * 0.50f - 140f, Math.max(48f, h * 0.145f), 0xFFF3E5F5);
 
         drawTelemetryPanel(canvas, w, h, cfg, o, d, wallCells, bushCells, waterCells, gasCells);
+        canvas.restore();
     }
 
     private void drawWaitingBanner(Canvas canvas, int w, int h, BotConfig cfg) {

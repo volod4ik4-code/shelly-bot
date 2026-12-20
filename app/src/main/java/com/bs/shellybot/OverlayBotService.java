@@ -504,7 +504,7 @@ public class OverlayBotService extends Service {
             cfg.botEnabled = false;
             cfg.liveStatus = "Готова (Радар)";
             if (radarView != null) {
-                radarView.updateTelemetry(obs, preview, pylaDetector.getStatusText(), false);
+                radarView.updateTelemetry(obs, preview, pylaDetector.getStatusText(), false, realW, realH);
             }
             refreshUiLabels();
             return;
@@ -514,7 +514,7 @@ public class OverlayBotService extends Service {
         cfg.liveStatus = decision.status;
 
         if (radarView != null) {
-            radarView.updateTelemetry(obs, decision, pylaDetector.getStatusText(), true);
+            radarView.updateTelemetry(obs, decision, pylaDetector.getStatusText(), true, realW, realH);
         }
 
         acc.applyDecision(decision, realW, realH, cfg);
@@ -613,9 +613,11 @@ public class OverlayBotService extends Service {
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                             | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                     PixelFormat.TRANSLUCENT);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                rlp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            }
+        if (Build.VERSION.SDK_INT >= 30) {
+            rlp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            rlp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
             RadarOverlayView rv = new RadarOverlayView(this);
             try {
                 windowManager.addView(rv, rlp);

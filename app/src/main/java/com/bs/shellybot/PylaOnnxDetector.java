@@ -233,8 +233,8 @@ public final class PylaOnnxDetector {
             });
         }
 
-        // 2. Parallel terrain segmentation thread (runs tileDetector.onnx independently!)
-        if (tileExec != null && (latestTile == null || (nowMs - lastTileRunMs) >= 480L)
+        // 2. Parallel terrain segmentation thread (runs tileDetector.onnx continuously without stalling entities!)
+        if (tileExec != null && (latestTile == null || (nowMs - lastTileRunMs) >= 100L)
                 && tileBusy.compareAndSet(false, true)) {
             if (tileFrameCopy == null || tileFrameCopy.length < len) {
                 tileFrameCopy = new int[len];
