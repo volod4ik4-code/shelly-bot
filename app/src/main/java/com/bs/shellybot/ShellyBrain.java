@@ -98,6 +98,11 @@ public final class ShellyBrain {
 
         float aspect = (screenAspect > 1.1f && screenAspect < 3.0f) ? screenAspect : 2.17f;
 
+        if (!obs.blindFallback && obs.inMatchmaking) {
+            commandedMoveLastTick = false;
+            return Decision.idle("Пошук гравців...");
+        }
+
         if (!obs.blindFallback && obs.hasLobbyPlayBtn) {
             commandedMoveLastTick = false;
             if (cfg.autoPlayAgain && (nowMs - lastPlayAgainTapMs) > 1800L) {
@@ -804,7 +809,8 @@ public final class ShellyBrain {
                 gadgetActiveUntilMs = nowMs + 5000L;
                 return;
             }
-            if ((nowMs - lastFireMs) >= 240L) {
+            long pylaFireCd = obs.enemyRange <= 0.52f ? 160L : 240L;
+            if ((nowMs - lastFireMs) >= pylaFireCd) {
                 d.fireAttack = true;
                 virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
                 lastFireMs = nowMs;

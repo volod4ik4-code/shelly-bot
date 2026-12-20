@@ -101,10 +101,8 @@ public final class PylaOnnxDetector {
     }
 
     private final AtomicBoolean workerBusy = new AtomicBoolean(false);
-    private final AtomicBoolean tileBusy = new AtomicBoolean(false);
     private ExecutorService workerExec;
-    private ExecutorService tileExec;
-    private volatile long lastTileRunMs = 0L;
+    private long lastTileRunMs = 0L;
     private long lastElemRunMs = 0L;
     private volatile TileSnapshot latestTile = null;
     private boolean cachedHasElemModel = false;
@@ -113,11 +111,10 @@ public final class PylaOnnxDetector {
     private boolean cachedHasCube = false;
     private float cachedCubeX, cachedCubeY, cachedCubeConf;
 
-    // Pre-allocated input tensor buffers (each owned by its own single-thread executor -> zero GC churn!)
+    // Pre-allocated input tensor buffers (single sequential worker -> zero cache thrashing & zero GC churn!)
     private final float[] entInputBuf = new float[3 * ENT_H * ENT_W];
     private final float[] tileInputBuf = new float[3 * TILE_H * TILE_W];
     private int[] workerFrameCopy = null;
-    private int[] tileFrameCopy = null;
 
     public boolean isReady() {
         return ready && !closed;
@@ -138,7 +135,6 @@ public final class PylaOnnxDetector {
         if (ctx == null || ready || closed) return;
         final Context appCtx = ctx.getApplicationContext();
         workerExec = Executors.newSingleThreadExecutor();
-        tileExec = Executors.newSingleThreadExecutor();
         workerExec.execute(new Runnable() {
             @Override
             public void run() {
@@ -170,22 +166,19 @@ public final class PylaOnnxDetector {
         }
         env = OrtEnvironment.getEnvironment();
         int cpus = Math.max(2, Runtime.getRuntime().availableProcessors());
-        // Keep total ONNX threads <= 3 (2 entity + 1 tile) so threads never thrash mobile big cores!
-        int entThreads = 2;
-        int tileThreads = 1;
+        // Single sequential worker with 3 XNNPACK threads eliminates cache/bandwidth thrashing on mobile SoCs!
+        int threads = Math.min(3, Math.max(2, cpus / 2));
 
-        OrtSession.SessionOptions entOpts = createFastOptions(entThreads);
-        OrtSession.SessionOptions tileOpts = createFastOptions(tileThreads);
-        boolean hasXnn = tryEnableXnnpack(entOpts, entThreads);
-        tryEnableXnnpack(tileOpts, tileThreads);
+        OrtSession.SessionOptions opts = createFastOptions(threads);
+        boolean hasXnn = tryEnableXnnpack(opts, threads);
 
-        entitySession = env.createSession(entFile.getAbsolutePath(), entOpts);
+        entitySession = env.createSession(entFile.getAbsolutePath(), opts);
         if (elemFile != null && elemFile.exists()) {
-            elemSession = env.createSession(elemFile.getAbsolutePath(), entOpts);
+            elemSession = env.createSession(elemFile.getAbsolutePath(), opts);
         }
-        tileSession = env.createSession(tileFile.getAbsolutePath(), tileOpts);
+        tileSession = env.createSession(tileFile.getAbsolutePath(), opts);
         ready = true;
-        statusText = "PylaAI ONNX (" + (hasXnn ? "XNN " : "") + entThreads + "T" + (elemSession != null ? "+Куби" : "") + ")";
+        statusText = "PylaAI ONNX (" + (hasXnn ? "XNN " : "") + threads + "T" + (elemSession != null ? "+Куби" : "") + ")";
     }
 
     private static OrtSession.SessionOptions createFastOptions(int threads) throws Exception {
@@ -206,59 +199,34 @@ public final class PylaOnnxDetector {
 
     public void submitFrameAsync(int[] argb, final int w, final int h, final long nowMs) {
         if (!ready || closed || workerExec == null || argb == null || w < 32 || h < 32) return;
+        if (!workerBusy.compareAndSet(false, true)) return;
+
         int len = w * h;
-
-        // 1. Fast entity + box/cube thread (NEVER waits 1s for tileDetector!)
-        if (workerBusy.compareAndSet(false, true)) {
-            if (workerFrameCopy == null || workerFrameCopy.length < len) {
-                workerFrameCopy = new int[len];
-            }
-            System.arraycopy(argb, 0, workerFrameCopy, 0, len);
-            final int[] frameRef = workerFrameCopy;
-            workerExec.execute(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        if (!closed && ready) {
-                            // Boxes & dropped cubes are stationary -> 650ms cadence keeps mainInGameModel 3x faster!
-                            boolean runElem = !cachedHasElemModel || ((nowMs - lastElemRunMs) >= 650L);
-                            PylaResult res = runInferenceInternal(frameRef, w, h, nowMs, false, runElem);
-                            latestResult = res;
-                            lastError = "";
-                        }
-                    } catch (Throwable t) {
-                        lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
-                    } finally {
-                        workerBusy.set(false);
-                    }
-                }
-            });
+        if (workerFrameCopy == null || workerFrameCopy.length < len) {
+            workerFrameCopy = new int[len];
         }
+        System.arraycopy(argb, 0, workerFrameCopy, 0, len);
+        final int[] frameRef = workerFrameCopy;
 
-        // 2. Parallel terrain segmentation thread (1 clean thread every 380ms so it never starves entity detection!)
-        if (tileExec != null && (latestTile == null || (nowMs - lastTileRunMs) >= 380L)
-                && tileBusy.compareAndSet(false, true)) {
-            if (tileFrameCopy == null || tileFrameCopy.length < len) {
-                tileFrameCopy = new int[len];
-            }
-            System.arraycopy(argb, 0, tileFrameCopy, 0, len);
-            final int[] tFrameRef = tileFrameCopy;
-            tileExec.execute(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        if (!closed && ready) {
-                            latestTile = runTileSegmentationInternal(tFrameRef, w, h);
-                            lastTileRunMs = nowMs;
-                        }
-                    } catch (Throwable t) {
-                        lastError = "Tile:" + t.getClass().getSimpleName();
-                    } finally {
-                        tileBusy.set(false);
+        workerExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (!closed && ready) {
+                        // Never run elem + tile on the same tick! Spread heavy models across frames so entity tracking stays ~200ms!
+                        boolean runTile = (latestTile == null) || ((nowMs - lastTileRunMs) >= 900L);
+                        boolean runElem = !runTile && (!cachedHasElemModel || ((nowMs - lastElemRunMs) >= 700L));
+                        PylaResult res = runInferenceInternal(frameRef, w, h, nowMs, runTile, runElem);
+                        latestResult = res;
+                        lastError = "";
                     }
+                } catch (Throwable t) {
+                    lastError = t.getClass().getSimpleName() + ": " + t.getMessage();
+                } finally {
+                    workerBusy.set(false);
                 }
-            });
-        }
+            }
+        });
     }
 
     public PylaResult inferSync(int[] argb, int w, int h, long nowMs) throws Exception {
@@ -272,10 +240,6 @@ public final class PylaOnnxDetector {
         if (workerExec != null) {
             try { workerExec.shutdownNow(); } catch (Throwable ignored) {}
             workerExec = null;
-        }
-        if (tileExec != null) {
-            try { tileExec.shutdownNow(); } catch (Throwable ignored) {}
-            tileExec = null;
         }
         try { if (entitySession != null) entitySession.close(); } catch (Throwable ignored) {}
         try { if (elemSession != null) elemSession.close(); } catch (Throwable ignored) {}
@@ -555,6 +519,7 @@ public final class PylaOnnxDetector {
         //             6=indestructible_wall, 13=fragile, 14=gas
         //    High-confidence bush gating (conf >= 0.62, >= 5/9 votes, wall wins at >= 3/9) prevents green pipes from acting as bushes!
         int nearGasHits = 0;
+        float minGasRange = 9.0f;
         float gPushX = 0f;
         float gPushY = 0f;
         float cellSpanX = (TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0) / TextMapEngine.GW;
@@ -595,11 +560,12 @@ public final class PylaOnnxDetector {
                     float dx = nx - res.playerX;
                     float dy = ny - res.playerY;
                     float r = ShellyVision.computeShellyRange(dx, dy);
-                    if (r < 1.25f) {
-                        float wgt = (1.30f - r) * 0.85f;
+                    if (r < minGasRange) minGasRange = r;
+                    if (r < 0.95f) {
+                        float wgt = (1.00f - r);
                         gPushX -= (dx / Math.max(0.05f, r)) * wgt;
                         gPushY -= (dy / Math.max(0.05f, r)) * wgt;
-                        if (r < 0.45f) nearGasHits++;
+                        if (r < 0.42f) nearGasHits++;
                     }
                 } else if (waterVotes >= 4) {
                     ch = '~';
@@ -614,10 +580,14 @@ public final class PylaOnnxDetector {
 
         res.inPoisonGas = nearGasHits >= 2;
         float gMag = (float) Math.hypot(gPushX, gPushY);
-        float gMax = res.inPoisonGas ? 2.0f : 1.35f;
-        if (gMag > gMax) {
-            gPushX = (gPushX / gMag) * gMax;
-            gPushY = (gPushY / gMag) * gMax;
+        // Scale gas repulsion by actual proximity of the NEAREST gas tile so 20 far-away edge gas cells (r>0.72)
+        // NEVER trigger panic "Вихід із газу!" during a close fight!
+        float targetGasMag = res.inPoisonGas ? 1.85f
+                : (minGasRange < 0.62f ? 0.95f : (minGasRange < 0.78f ? 0.35f : 0.14f));
+        if (gMag > 0.001f) {
+            float scale = Math.min(targetGasMag, gMag) / gMag;
+            gPushX *= scale;
+            gPushY *= scale;
         }
         res.gasPushX = gPushX;
         res.gasPushY = gPushY;

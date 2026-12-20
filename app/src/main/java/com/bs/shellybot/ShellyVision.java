@@ -12,6 +12,7 @@ public final class ShellyVision {
     public static final class Observation {
         public boolean blindFallback;
         public boolean inMatch;
+        public boolean inMatchmaking;
         public boolean hasLobbyPlayBtn;
         public float playBtnX = 0.87f;
         public float playBtnY = 0.90f;
@@ -546,9 +547,12 @@ public final class ShellyVision {
 
         boolean isBlackLoading = sampleTotal > 0 && (darkCount / (float) sampleTotal) > 0.65f;
         boolean isBlueResultsBg = sampleTotal > 0 && (blueBgCount / (float) sampleTotal) > 0.42f;
-        detectPlayAgainButton(argb, width, height, !obs.hasCombatHud || isBlueResultsBg, obs);
+        obs.inMatchmaking = !obs.hasCombatHud && !isBlackLoading && detectMatchmakingCancelButton(argb, width, height);
+        if (!obs.inMatchmaking) {
+            detectPlayAgainButton(argb, width, height, !obs.hasCombatHud || isBlueResultsBg, obs);
+        }
 
-        if (obs.hasLobbyPlayBtn || isBlackLoading) {
+        if (obs.hasLobbyPlayBtn || obs.inMatchmaking || isBlackLoading) {
             liveHudStreak = 0;
             noHudStreak = 0;
             wasInLiveMatch = false;
@@ -562,8 +566,8 @@ public final class ShellyVision {
             noHudStreak++;
         }
 
-        // Only look for Showdown "Вийти"/"Выйти" when dead / on post-match results screen (no live combat HUD!)
-        if (!obs.hasLobbyPlayBtn && (!obs.hasCombatHud || isBlueResultsBg) && !isBlackLoading) {
+        // Only look for Showdown "Вийти"/"Выйти" when dead / on post-match results screen (never during Matchmaking!)
+        if (!obs.hasLobbyPlayBtn && !obs.inMatchmaking && (!obs.hasCombatHud || isBlueResultsBg) && !isBlackLoading) {
             if (!bestSelfFound || isBlueResultsBg) {
                 detectShowdownBlueExitButton(argb, width, height, obs);
             }
@@ -578,7 +582,7 @@ public final class ShellyVision {
             }
         }
         boolean hasVisibleScreen = sampleTotal > 0 && (arenaToneCount / (float) sampleTotal) > 0.20f;
-        obs.inMatch = !isBlackLoading && !obs.hasLobbyPlayBtn && !obs.hasExitBtn && hasVisibleScreen;
+        obs.inMatch = !isBlackLoading && !obs.inMatchmaking && !obs.hasLobbyPlayBtn && !obs.hasExitBtn && hasVisibleScreen;
 
         if (obs.inMatch) {
             obs.scene = textMapEngine.build(argb, width, height, obs, cfg);
@@ -622,8 +626,25 @@ public final class ShellyVision {
             trackedSelfY = lastPylaSelfY;
         }
 
-        // Trust PylaAI neural entity detector for enemies (immune to skins, red damage text, low-HP bars, red pills)
-        if (pyla.hasEnemy) {
+        // Hybrid zero-lag enemy fusion:
+        // Keep <1ms live crimson-HP enemy if PylaAI is slower (>260ms) or missed a closer real enemy right in front of us!
+        boolean liveHasEnemy = obs.hasEnemy;
+        float liveEx = obs.enemyX;
+        float liveEy = obs.enemyY;
+        float liveRange = liveHasEnemy ? computeShellyRange(liveEx - obs.selfX, liveEy - obs.selfY) : 9.0f;
+
+        boolean usePylaEnemy = pyla.hasEnemy;
+        if (liveHasEnemy && liveRange <= 1.25f) {
+            float pylaRange = pyla.hasEnemy
+                    ? computeShellyRange(pyla.enemyX - obs.selfX, pyla.enemyY - obs.selfY) : 9.0f;
+            boolean pylaLooksLagging = pyla.lastInferMs > 260 && pyla.hasEnemy
+                    && Math.hypot(liveEx - pyla.enemyX, liveEy - pyla.enemyY) > 0.12f;
+            if (!pyla.hasEnemy || liveRange < pylaRange - 0.16f || pylaLooksLagging) {
+                usePylaEnemy = false;
+            }
+        }
+
+        if (usePylaEnemy) {
             if (hadPrevEnemy) {
                 obs.enemyVelX = clamp(pyla.enemyX - prevEnemyX, -0.07f, 0.07f);
                 obs.enemyVelY = clamp(pyla.enemyY - prevEnemyY, -0.07f, 0.07f);
@@ -637,11 +658,18 @@ public final class ShellyVision {
             prevEnemyX = pyla.enemyX;
             prevEnemyY = pyla.enemyY;
             hadPrevEnemy = true;
+        } else if (liveHasEnemy && liveRange <= 1.25f) {
+            obs.hasEnemy = true;
+            obs.enemyX = liveEx;
+            obs.enemyY = liveEy;
+            obs.enemyDx = liveEx - obs.selfX;
+            obs.enemyDy = liveEy - obs.selfY;
+            obs.enemyRange = liveRange;
         } else {
             obs.hasEnemy = false;
             obs.enemyRange = 9.0f;
             hadPrevEnemy = false;
-            // If neural detector confirms ZERO enemies on screen, never fake-dodge static red props!
+            // If both live & neural detectors confirm ZERO enemies on screen, never fake-dodge static red props!
             if (recentEnemyTicks <= 0) {
                 obs.hasThreat = false;
             }
@@ -1196,6 +1224,30 @@ public final class ShellyVision {
         return hypTot > 0 && (hypHits / (float) hypTot) >= 0.10f
                 && (hypDark / (float) hypTot) >= 0.08f
                 && (hypWhite / (float) hypTot) >= 0.015f;
+    }
+
+    private static boolean detectMatchmakingCancelButton(int[] argb, int w, int h) {
+        // Matchmaking screen ("Найдено игроков: X из 10"): big crimson-red "Выйти" cancel button at bottom-left [0.12..0.26, 0.85..0.97]
+        int x0 = clampInt((int) (w * 0.12f), 0, w - 1);
+        int x1 = clampInt((int) (w * 0.26f), 0, w - 1);
+        int y0 = clampInt((int) (h * 0.85f), 0, h - 1);
+        int y1 = clampInt((int) (h * 0.97f), 0, h - 1);
+        int redHits = 0;
+        int total = 0;
+        for (int y = y0; y <= y1; y += 2) {
+            int row = y * w;
+            for (int x = x0; x <= x1; x += 2) {
+                total++;
+                int c = argb[row + x];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                if (r > 185 && g < 72 && b < 85 && (r - g) > 120) {
+                    redHits++;
+                }
+            }
+        }
+        return total > 0 && (redHits / (float) total) >= 0.20f;
     }
 
     private static void detectPlayAgainButton(int[] argb, int w, int h, boolean allowBottomCenter, Observation obs) {

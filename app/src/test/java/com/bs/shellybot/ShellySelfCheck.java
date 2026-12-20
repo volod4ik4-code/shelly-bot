@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v5.8 BALANCED-ONNX + NO-FAKE-STUCK + REAL-PLAY-AGAIN SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v5.9 LIVE-ENEMY-FUSION + MATCHMAKING-GUARD + SINGLE-STREAM XNNPACK SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -727,6 +727,29 @@ public final class ShellySelfCheck {
                 assertTrue(o41.hasLobbyPlayBtn && !o41.hasExitBtn && o41.playBtnX >= 0.64f && o41.playBtnX <= 0.81f,
                         "v_041 Место:5 must click yellow ИГРАТЬ СНОВА (0.64..0.81), not blue ВЫЙТИ! play="
                                 + o41.hasLobbyPlayBtn + " x=" + o41.playBtnX + " exit=" + o41.hasExitBtn);
+            }
+
+            // 3f. Real bot_run4 v_044.jpg ("Найдено игроков: 2 из 10"): MUST detect matchmaking and NEVER tap Exit!
+            File v44 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run4_frames/v_044.jpg");
+            if (v44.exists()) {
+                ShellyVision.Observation o44 = analyzeImageFile(new ShellyVision(), v44, cfg);
+                assertTrue(o44.inMatchmaking && !o44.hasExitBtn && !o44.hasLobbyPlayBtn,
+                        "v_044 Matchmaking screen must set inMatchmaking and NEVER press Exit! mm="
+                                + o44.inMatchmaking + " exit=" + o44.hasExitBtn);
+            }
+
+            // 3g. Real bot_run4 v_074.jpg: point-blank enemy 5900 right next to player MUST stay locked (<0.45) even with stale PylaAI!
+            File v74 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run4_frames/v_074.jpg");
+            if (v74.exists()) {
+                ShellyVision vis74 = new ShellyVision();
+                ShellyVision.Observation o74 = analyzeImageFile(vis74, v74, cfg);
+                PylaOnnxDetector.PylaResult stalePyla = new PylaOnnxDetector.PylaResult();
+                stalePyla.hasPlayer = true; stalePyla.playerX = 0.50f; stalePyla.playerY = 0.50f;
+                stalePyla.hasEnemy = true; stalePyla.enemyX = 0.68f; stalePyla.enemyY = 0.74f; // 1.5s stale ghost!
+                stalePyla.lastInferMs = 900;
+                vis74.applyPylaResult(o74, stalePyla);
+                assertTrue(o74.hasEnemy && o74.enemyRange < 0.45f,
+                        "v_074: live <1ms point-blank enemy 5900 must beat 900ms stale PylaAI ghost! r=" + o74.enemyRange);
             }
 
             // 4. Dropped green Power Cube pickup: Shelly walks straight to cube without wasting ammo!
