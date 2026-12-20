@@ -83,6 +83,9 @@ public class OverlayBotService extends Service {
     private int capW = 0;
     private int capH = 0;
     private int[] frameBuffer;
+    private int[] smallFrameBuffer;
+    private int smallCapW = 0;
+    private int smallCapH = 0;
     private ShellyVision.Observation lastVisionObs = null;
     private long lastVisionFrameMs = 0L;
 
@@ -328,15 +331,17 @@ public class OverlayBotService extends Service {
         if (screenRecorder.isRecording()) return;
         int targetW;
         int targetH;
+        // Capture at native 640px width for crisp PylaAI ONNX detection (tiny dropped green power_cubes!),
+        // while ShellyVision fast pixel HUD scanner uses a 2x2-downsampled 320px buffer.
         if (realW >= realH) {
-            targetW = 320;
-            targetH = Math.max(96, (int) Math.round(320.0 * realH / realW));
+            targetW = 640;
+            targetH = Math.max(192, (int) Math.round(640.0 * realH / realW));
         } else {
-            targetH = 320;
-            targetW = Math.max(96, (int) Math.round(320.0 * realW / realH));
+            targetH = 640;
+            targetW = Math.max(192, (int) Math.round(640.0 * realW / realH));
         }
-        targetW &= ~1;
-        targetH &= ~1;
+        targetW &= ~3;
+        targetH &= ~3;
 
         if (imageReader != null && virtualDisplay != null && targetW == capW && targetH == capH) {
             return;
@@ -348,6 +353,9 @@ public class OverlayBotService extends Service {
             capW = targetW;
             capH = targetH;
             frameBuffer = new int[capW * capH];
+            smallCapW = capW >> 1;
+            smallCapH = capH >> 1;
+            smallFrameBuffer = new int[smallCapW * smallCapH];
             imageReader = newReader;
 
             if (virtualDisplay == null) {
@@ -372,6 +380,17 @@ public class OverlayBotService extends Service {
             lastProjectionError = "Surface: " + t.getClass().getSimpleName() + ": " + t.getMessage();
             releaseProjection();
             Toast.makeText(this, "Помилка екрана: " + lastProjectionError, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static void downsample2x(int[] src, int sw, int sh, int[] dst, int dw, int dh) {
+        if (src == null || dst == null) return;
+        for (int y = 0; y < dh; y++) {
+            int sRow = (y << 1) * sw;
+            int dRow = y * dw;
+            for (int x = 0; x < dw; x++) {
+                dst[dRow + x] = src[sRow + (x << 1)];
+            }
         }
     }
 
@@ -455,7 +474,8 @@ public class OverlayBotService extends Service {
             ensureCaptureSurface(realW, realH, dpi);
             if (readLatestFrame()) {
                 pylaDetector.submitFrameAsync(frameBuffer, capW, capH, now);
-                obs = vision.analyze(frameBuffer, capW, capH, cfg);
+                downsample2x(frameBuffer, capW, capH, smallFrameBuffer, smallCapW, smallCapH);
+                obs = vision.analyze(smallFrameBuffer, smallCapW, smallCapH, cfg);
                 if (obs.inMatch) {
                     vision.applyPylaResult(obs, pylaDetector.getLatestFreshResult(now));
                 }

@@ -156,7 +156,7 @@ public final class ShellyBrain {
         boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
         boolean allowBoxFarm = cfg.mode != BotConfig.Mode.AFK;
         boolean pickupCubeNow = allowBoxFarm && obs.hasPowerCube && !obs.inPoisonGas
-                && obs.cubeRange <= 1.35f && (!obs.hasEnemy || obs.enemyRange > 0.62f);
+                && obs.cubeRange <= 2.50f && (!obs.hasEnemy || obs.enemyRange > 0.62f);
         if (pickupCubeNow) {
             boxStickUntilMs = 0L; // crate broke and dropped a green cube -> grab it immediately!
         }
@@ -254,7 +254,7 @@ public final class ShellyBrain {
             my = 0f;
             d.longHoldMove = false;
             stateLabel = "💥 СПАМ БАНКИ!";
-        } else if (allowBoxFarm && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 1.25f) {
+        } else if (allowBoxFarm && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 2.20f) {
             stateLabel = applyPowerBoxFarmMove(obs, aspect, d);
             mx = d.moveX;
             my = d.moveY;

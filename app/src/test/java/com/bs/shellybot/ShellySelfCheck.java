@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v4.8 PylaAI MODE + ONNX SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v4.9 640px PylaAI POWER CUBE + BOX SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -638,9 +638,9 @@ public final class ShellySelfCheck {
             assertTrue(d16.moveY < 0.1f,
                     "PylaAI f_016 AFK A* must route UP out of wall pocket toward bush; move=(" + d16.moveX + "," + d16.moveY + ")");
 
-            // 3. t_005.jpg: Neural terrain must segment acid rivers as '~' water, bushes as '*', and gamemodeElementsModel must detect Power Cube box!
-            int[] px05 = loadScaledArgb(t05, 320, 144);
-            PylaOnnxDetector.PylaResult r05 = pyla.inferSync(px05, 320, 144, 3000L);
+            // 3. t_005.jpg at native 640x288: acid rivers (~), bushes (*), Power Cube box + clear boxLos!
+            int[] px05 = loadScaledArgb(t05, 640, 288);
+            PylaOnnxDetector.PylaResult r05 = pyla.inferSync(px05, 640, 288, 3000L);
             int waterCells = 0, bushCells = 0;
             for (char c : r05.grid) {
                 if (c == '~') waterCells++;
@@ -651,6 +651,14 @@ public final class ShellySelfCheck {
             assertTrue(r05.hasElementsModel && r05.hasPowerBox,
                     "PylaGamemodeElementsDetectorV1 must detect real 8500 Power Cube box on t_005! hasElem="
                             + r05.hasElementsModel + " hasBox=" + r05.hasPowerBox);
+
+            // 3b. f_027.jpg at native 640x288: dropped green Power Cube MUST be detected!
+            File f27 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run2_frames/f_027.jpg");
+            if (f27.exists()) {
+                int[] px27 = loadScaledArgb(f27, 640, 288);
+                PylaOnnxDetector.PylaResult r27 = pyla.inferSync(px27, 640, 288, 3500L);
+                assertTrue(r27.hasPowerCube, "f_027 at 640x288 must detect dropped green power_cube! conf=" + r27.cubeConf);
+            }
 
             // 4. Dropped green Power Cube pickup: Shelly walks straight to cube without wasting ammo!
             ShellyVision.Observation cubeObs = new ShellyVision.Observation();

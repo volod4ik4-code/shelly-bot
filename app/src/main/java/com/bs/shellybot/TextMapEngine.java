@@ -494,10 +494,13 @@ public final class TextMapEngine {
         int cy = y0;
         int wallHits = 0;
 
+        boolean targetIsBox = st.at(x1, y1) == 'B';
         while (true) {
             if (!(cx == x0 && cy == y0) && !(cx == x1 && cy == y1)) {
+                // Ignore '#' on the Power Cube box's own 1-tile 3D crate border so boxLos stays true when directly in front of a crate!
+                boolean ownBoxBorder = targetIsBox && (Math.abs(cx - x1) + Math.abs(cy - y1) <= 1);
                 // Any solid '#' wall cell between player and target blocks normal shots (even 1-tile walls right next to us!)
-                if (st.at(cx, cy) == '#') {
+                if (!ownBoxBorder && st.at(cx, cy) == '#') {
                     return false;
                 }
             }
