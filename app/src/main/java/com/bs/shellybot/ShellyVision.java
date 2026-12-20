@@ -1186,48 +1186,57 @@ public final class ShellyVision {
     }
 
     private static void detectPlayAgainButton(int[] argb, int w, int h, boolean allowBottomCenter, Observation obs) {
-        // 1. Bottom-right yellow "ІГРАТЬ" / "ГРАТИ" / "ГРАТИ ЗНОВУ"
-        if (scanYellowPlayBox(argb, w, h, 0.68f, 0.78f, 0.97f, 0.97f, 0.12f, obs)) {
-            return;
-        }
-        // 2. Post-match results screen bottom-center yellow "ГРАТИ ЗНОВУ" (when match ends without needing "Вийти"!)
-        if (allowBottomCenter) {
-            scanYellowPlayBox(argb, w, h, 0.34f, 0.78f, 0.67f, 0.97f, 0.11f, obs);
-        }
-    }
+        // Tight sliding-window scan along the bottom button bar (y=0.82..0.97, safely below Super button at y<=0.81):
+        // Detects BOTH large Lobby "ІГРАТЬ"/"ГРАТИ" AND smaller results-screen "ГРАТИ ЗНОВУ" anywhere from x=0.30..0.98,
+        // completely unaffected by 10% black letterbox bars or adjacent blue "ВИЙТИ" buttons!
+        float startNx = allowBottomCenter ? 0.30f : 0.68f;
+        float winW = 0.14f;
+        float winH = 0.11f;
+        float bestRatio = 0f;
+        float bestCx = 0f;
+        float bestCy = 0f;
 
-    private static boolean scanYellowPlayBox(int[] argb, int w, int h,
-                                             float nx0, float ny0, float nx1, float ny1,
-                                             float minRatio, Observation obs) {
-        int x0 = clampInt((int) (w * nx0), 0, w - 1);
-        int x1 = clampInt((int) (w * nx1), 0, w - 1);
-        int y0 = clampInt((int) (h * ny0), 0, h - 1);
-        int y1 = clampInt((int) (h * ny1), 0, h - 1);
-        long sumX = 0;
-        long sumY = 0;
-        int hits = 0;
-        int total = 0;
-        for (int y = y0; y <= y1; y += 2) {
-            for (int x = x0; x <= x1; x += 2) {
-                total++;
-                int c = argb[y * w + x];
-                int r = (c >> 16) & 0xFF;
-                int g = (c >> 8) & 0xFF;
-                int b = c & 0xFF;
-                if (r > 205 && g > 140 && b < 80 && (r - b) > 135) {
-                    sumX += x;
-                    sumY += y;
-                    hits++;
+        for (float wy0 = 0.82f; wy0 <= 0.865f; wy0 += 0.04f) {
+            for (float wx0 = startNx; wx0 <= 0.98f - winW + 0.005f; wx0 += 0.045f) {
+                int x0 = clampInt((int) (w * wx0), 0, w - 1);
+                int x1 = clampInt((int) (w * Math.min(0.98f, wx0 + winW)), 0, w - 1);
+                int y0 = clampInt((int) (h * wy0), 0, h - 1);
+                int y1 = clampInt((int) (h * Math.min(0.975f, wy0 + winH)), 0, h - 1);
+                long sumX = 0;
+                long sumY = 0;
+                int hits = 0;
+                int total = 0;
+                for (int y = y0; y <= y1; y += 2) {
+                    int row = y * w;
+                    for (int x = x0; x <= x1; x += 2) {
+                        total++;
+                        int c = argb[row + x];
+                        int r = (c >> 16) & 0xFF;
+                        int g = (c >> 8) & 0xFF;
+                        int b = c & 0xFF;
+                        if (r > 198 && g > 135 && b < 88 && (r - b) > 125) {
+                            sumX += x;
+                            sumY += y;
+                            hits++;
+                        }
+                    }
+                }
+                if (total > 0) {
+                    float ratio = hits / (float) total;
+                    if (ratio > bestRatio) {
+                        bestRatio = ratio;
+                        bestCx = hits > 0 ? ((sumX / (float) hits) / w) : (wx0 + winW * 0.5f);
+                        bestCy = hits > 0 ? ((sumY / (float) hits) / h) : (wy0 + winH * 0.5f);
+                    }
                 }
             }
         }
-        if (total > 0 && (hits / (float) total) > minRatio) {
+        // Real yellow Play / Play Again button fills >=22% of a 0.14x0.11 window even with bold white text inside!
+        if (bestRatio >= 0.22f) {
             obs.hasLobbyPlayBtn = true;
-            obs.playBtnX = (sumX / (float) hits) / w;
-            obs.playBtnY = (sumY / (float) hits) / h;
-            return true;
+            obs.playBtnX = clamp(bestCx, 0.34f, 0.95f);
+            obs.playBtnY = clamp(bestCy, 0.84f, 0.95f);
         }
-        return false;
     }
 
     private static void detectShowdownBlueExitButton(int[] argb, int w, int h, Observation obs) {

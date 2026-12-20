@@ -131,10 +131,6 @@ public class BotAccessibilityService extends AccessibilityService {
         int h = Math.min(screenW, screenH);
 
         if (d.tapPlayAgain) {
-            if (activeMoveStroke != null) {
-                releaseMovementIfHeld();
-                return;
-            }
             dispatchUiButtonTap(d.playAgainX * w, d.playAgainY * h, w, h);
             return;
         }
@@ -254,11 +250,16 @@ public class BotAccessibilityService extends AccessibilityService {
     private void dispatchUiButtonTap(float rawX, float rawY, int w, int h) {
         float x = clamp(rawX, 18f, w - 18f);
         float y = clamp(rawY, 18f, h - 18f);
+        GestureDescription.Builder b = new GestureDescription.Builder();
+        long tapStart = 0L;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activeMoveStroke != null) {
+            appendMoveReleaseIfHeld(b);
+            tapStart = 30L;
+        }
         Path p = new Path();
         p.moveTo(x, y);
-        p.lineTo(x + 0.5f, y + 0.5f);
-        GestureDescription.Builder b = new GestureDescription.Builder();
-        b.addStroke(new GestureDescription.StrokeDescription(p, 0L, 85L));
+        p.lineTo(x + 1.5f, y + 1.5f);
+        b.addStroke(new GestureDescription.StrokeDescription(p, tapStart, 85L));
         sendGesture(b.build(), SystemClock.uptimeMillis(), false);
     }
 

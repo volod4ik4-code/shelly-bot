@@ -502,7 +502,8 @@ public class OverlayBotService extends Service {
                 }
                 lastVisionObs = obs;
                 lastVisionFrameMs = now;
-            } else if (lastVisionObs != null && (now - lastVisionFrameMs) < 3500L) {
+            } else if (lastVisionObs != null
+                    && ((now - lastVisionFrameMs) < 3500L || lastVisionObs.hasLobbyPlayBtn || lastVisionObs.hasExitBtn)) {
                 obs = lastVisionObs;
                 if (obs.inMatch) {
                     vision.applyPylaResult(obs, pylaDetector.getLatestFreshResult(now));

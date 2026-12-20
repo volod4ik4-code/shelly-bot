@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v5.6 BOT-VISION SCREEN + BLINDNESS-GUARD SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v5.7 SLIDING PLAY-AGAIN + UI-TAP SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -874,6 +874,19 @@ public final class ShellySelfCheck {
         ShellyVision.Observation paObs = vision.analyze(playAgainCenter, w, h, cfg);
         assertTrue(paObs.hasLobbyPlayBtn && !paObs.hasExitBtn && paObs.playBtnX > 0.42f && paObs.playBtnX < 0.58f,
                 "Bottom-center yellow Play Again must beat blue Exit button! play=" + paObs.hasLobbyPlayBtn + " exit=" + paObs.hasExitBtn);
+
+        // Small letterboxed results-screen yellow "Грати знову" with white text inside + 10% black pillarbox bars + blue Exit:
+        int[] letterboxPlay = new int[w * h];
+        Arrays.fill(letterboxPlay, 0xFF1E4CA8);
+        fillRect(letterboxPlay, w, h, 0.00f, 0.00f, 0.10f, 1.00f, 0xFF000000); // left 10% black bar
+        fillRect(letterboxPlay, w, h, 0.90f, 0.00f, 1.00f, 1.00f, 0xFF000000); // right 10% black bar
+        fillRect(letterboxPlay, w, h, 0.56f, 0.85f, 0.70f, 0.95f, 0xFF1E9BF0); // blue Exit button
+        fillRect(letterboxPlay, w, h, 0.73f, 0.85f, 0.87f, 0.94f, 0xFFFFC107); // smaller yellow Play Again
+        fillRect(letterboxPlay, w, h, 0.75f, 0.88f, 0.85f, 0.91f, 0xFFFFFFFF); // white text inside button
+        ShellyVision.Observation lbObs = vision.analyze(letterboxPlay, w, h, cfg);
+        assertTrue(lbObs.hasLobbyPlayBtn && !lbObs.hasExitBtn && lbObs.playBtnX > 0.73f && lbObs.playBtnX < 0.88f,
+                "Small letterboxed yellow Play Again with white text must be detected over blue Exit! play="
+                        + lbObs.hasLobbyPlayBtn + " x=" + lbObs.playBtnX + " exit=" + lbObs.hasExitBtn);
 
         // Alive in match with blue water at bottom-right (self HP bar IS visible) -> must NOT falsely press Exit!
         fillRect(sdDead, w, h, 0.48f, 0.40f, 0.52f, 0.42f, 0xFF59FF39);
