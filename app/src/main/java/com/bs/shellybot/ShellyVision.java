@@ -103,6 +103,7 @@ public final class ShellyVision {
     private boolean hasPrevFrame = false;
     private int lastCamDx = 0;
     private int lastCamDy = 0;
+    private int scrollWindowTicks = 0;
     private int recentEnemyTicks = 0;
 
     private float trackedSelfX = 0.50f;
@@ -360,10 +361,22 @@ public final class ShellyVision {
             }
         }
 
-        obs.cameraMoved = !hasPrevFrame || detectCameraScroll();
         boolean hadPrev = hasPrevFrame;
-        System.arraycopy(currLuma, 0, prevLuma, 0, currLuma.length);
-        hasPrevFrame = true;
+        if (!hasPrevFrame) {
+            obs.cameraMoved = true;
+            System.arraycopy(currLuma, 0, prevLuma, 0, currLuma.length);
+            hasPrevFrame = true;
+            scrollWindowTicks = 0;
+        } else {
+            obs.cameraMoved = detectCameraScroll();
+            scrollWindowTicks++;
+            // Only advance camera-scroll reference when real movement occurred OR every 8 frames (~260-320ms),
+            // so smooth walking during fast 85ms joystick steps accumulates >=1 grid cell instead of falsely looking stuck!
+            if (obs.cameraMoved || scrollWindowTicks >= 8) {
+                System.arraycopy(currLuma, 0, prevLuma, 0, currLuma.length);
+                scrollWindowTicks = 0;
+            }
+        }
         resolveBushClusterAndInBush(argb, width, height, stepX, stepY, nearBushHits, obs);
         obs.inPoisonGas = nearGasHits >= 2;
         obs.arenaMotion = motionSamples > 0 ? (motionAccum / motionSamples) : 4.0f;

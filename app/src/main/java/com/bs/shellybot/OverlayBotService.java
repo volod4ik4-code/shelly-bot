@@ -53,7 +53,7 @@ public class OverlayBotService extends Service {
     private static final String CHANNEL_ID = "shelly_bot_bg";
     private static final int NOTIF_ID = 101;
     private static final int FGS_TYPE_SPECIAL_USE = 1 << 30;
-    private static final long TICK_MS = 16L; // 60 Hz continuous vision, radar & decision loop
+    private static final long TICK_MS = 33L; // 30 Hz smooth vision & radar without starving ONNX CPU cores!
 
     private static volatile OverlayBotService instance;
 

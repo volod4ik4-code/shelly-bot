@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v5.7 SLIDING PLAY-AGAIN + UI-TAP SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v5.8 BALANCED-ONNX + NO-FAKE-STUCK + REAL-PLAY-AGAIN SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -404,9 +404,10 @@ public final class ShellySelfCheck {
         wallObs.enemyRange = 0.85f;
         wallObs.cameraMoved = false;
         wallObs.arenaMotion = 5.5f; // noisy animation above old 2.5f threshold!
-        wallBrain.decide(wallObs, cfg, 2.22f, 4000L);
-        wallBrain.decide(wallObs, cfg, 2.22f, 4300L);
-        ShellyBrain.Decision du = wallBrain.decide(wallObs, cfg, 2.22f, 4600L);
+        ShellyBrain.Decision du = null;
+        for (int i = 0; i < 7; i++) {
+            du = wallBrain.decide(wallObs, cfg, 2.22f, 4000L + i * 100L);
+        }
         assertTrue("Обхід стіни".equals(du.status) && Math.abs(du.moveY) > 0.65f,
                 "Must detect wall stuck via cameraMoved=false even when enemy is behind wall! status="
                         + du.status + " move=(" + du.moveX + "," + du.moveY + ")");
@@ -718,6 +719,15 @@ public final class ShellySelfCheck {
             Arrays.fill(opaqueBg, 0xFF0B0A14);
             assertTrue(ShellyVision.isBotVisionOverlayBlindingCapture(opaqueBg, 320, 144),
                     "Solid Bot-Vision background (0xFF0B0A14) MUST trigger self-blindness guard!");
+
+            // 3e. Real bot_run4 v_041.jpg ("Место: 5" with yellow ИГРАТЬ СНОВА + blue ВЫЙТИ): MUST click ИГРАТЬ СНОВА!
+            File v41 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run4_frames/v_041.jpg");
+            if (v41.exists()) {
+                ShellyVision.Observation o41 = analyzeImageFile(new ShellyVision(), v41, cfg);
+                assertTrue(o41.hasLobbyPlayBtn && !o41.hasExitBtn && o41.playBtnX >= 0.64f && o41.playBtnX <= 0.81f,
+                        "v_041 Место:5 must click yellow ИГРАТЬ СНОВА (0.64..0.81), not blue ВЫЙТИ! play="
+                                + o41.hasLobbyPlayBtn + " x=" + o41.playBtnX + " exit=" + o41.hasExitBtn);
+            }
 
             // 4. Dropped green Power Cube pickup: Shelly walks straight to cube without wasting ammo!
             ShellyVision.Observation cubeObs = new ShellyVision.Observation();

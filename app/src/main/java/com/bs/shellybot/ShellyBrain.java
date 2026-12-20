@@ -179,13 +179,14 @@ public final class ShellyBrain {
                 && (!obs.hasEnemy || obs.enemyRange > 0.62f);
 
         if (commandedMoveLastTick && !spammingCloseBox && !sittingInBush) {
-            boolean actuallyMoved = obs.cameraMoved || selfShift >= 0.018f || obs.arenaMotion >= 12.0f;
+            boolean actuallyMoved = obs.cameraMoved || selfShift >= 0.014f || obs.arenaMotion >= 9.0f;
             if (!actuallyMoved) {
                 stuckTicks++;
             } else {
                 stuckTicks = 0;
             }
-            if (stuckTicks >= 2 && nowMs > unstuckUntilMs) {
+            // Wait ~6 continuous ticks (~550-650ms) before triggering unstuck so short 85ms steps never false-trigger!
+            if (stuckTicks >= 6 && nowMs > unstuckUntilMs) {
                 if ((nowMs - lastStuckMs) < 4200L) {
                     consecutiveStucks++;
                 } else {
@@ -205,7 +206,7 @@ public final class ShellyBrain {
                 unstuckHeadingX = (float) Math.cos(escAng);
                 unstuckHeadingY = (float) Math.sin(escAng);
                 roamAngle = escAng;
-                unstuckUntilMs = nowMs + 1100L;
+                unstuckUntilMs = nowMs + 650L;
                 stuckTicks = 0;
             }
         } else {

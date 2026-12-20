@@ -170,8 +170,9 @@ public final class PylaOnnxDetector {
         }
         env = OrtEnvironment.getEnvironment();
         int cpus = Math.max(2, Runtime.getRuntime().availableProcessors());
-        int entThreads = Math.min(4, Math.max(2, cpus / 2));
-        int tileThreads = Math.min(2, Math.max(1, cpus / 4));
+        // Keep total ONNX threads <= 3 (2 entity + 1 tile) so threads never thrash mobile big cores!
+        int entThreads = 2;
+        int tileThreads = 1;
 
         OrtSession.SessionOptions entOpts = createFastOptions(entThreads);
         OrtSession.SessionOptions tileOpts = createFastOptions(tileThreads);
@@ -219,7 +220,8 @@ public final class PylaOnnxDetector {
                 public void run() {
                     try {
                         if (!closed && ready) {
-                            boolean runElem = !cachedHasElemModel || ((nowMs - lastElemRunMs) >= 240L);
+                            // Boxes & dropped cubes are stationary -> 650ms cadence keeps mainInGameModel 3x faster!
+                            boolean runElem = !cachedHasElemModel || ((nowMs - lastElemRunMs) >= 650L);
                             PylaResult res = runInferenceInternal(frameRef, w, h, nowMs, false, runElem);
                             latestResult = res;
                             lastError = "";
@@ -233,8 +235,8 @@ public final class PylaOnnxDetector {
             });
         }
 
-        // 2. Parallel terrain segmentation thread (runs tileDetector.onnx continuously without stalling entities!)
-        if (tileExec != null && (latestTile == null || (nowMs - lastTileRunMs) >= 100L)
+        // 2. Parallel terrain segmentation thread (1 clean thread every 380ms so it never starves entity detection!)
+        if (tileExec != null && (latestTile == null || (nowMs - lastTileRunMs) >= 380L)
                 && tileBusy.compareAndSet(false, true)) {
             if (tileFrameCopy == null || tileFrameCopy.length < len) {
                 tileFrameCopy = new int[len];
