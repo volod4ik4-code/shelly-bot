@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v6.2 HYPER-ONLY-WITH-SUPER-IN-SMALL-RING SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v6.3 HYPER-FIRST-THEN-SUPER SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -832,18 +832,21 @@ public final class ShellySelfCheck {
             pylaFight.superReady = true;
             pylaFight.hyperReady = true;
             ShellyBrain.Decision dpOuter = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 4800L);
-            assertTrue(dpOuter.moveX > 0.5f && !dpOuter.tapHyper,
-                    "Hypercharge must NOT press outside small radius (0.65 > 0.45); moveX=" + dpOuter.moveX);
+            assertTrue(dpOuter.moveX > 0.5f && !dpOuter.tapHyper && !dpOuter.fireSuper,
+                    "Outside small radius (0.65 > 0.45) with Hyper+Super ready: hold BOTH until small radius so Super never fires before Hyper!");
 
             pylaFight.enemyDx = 0.245f * 0.40f;
             pylaFight.enemyRange = 0.40f; // inside small radius (<=0.45) WITH Super ready -> pop Hypercharge first!
             ShellyBrain.Decision dp1 = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 5000L);
-            assertTrue(dp1.tapHyper,
-                    "PYLA_AI mode must pop Hypercharge inside small radius (<=0.45) when Super is also ready!");
+            assertTrue(dp1.tapHyper && !dp1.fireSuper,
+                    "PYLA_AI mode must pop Hypercharge FIRST inside small radius (<=0.45) when Super is also ready!");
+
+            ShellyBrain.Decision dpWait = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 5080L);
+            assertTrue(!dpWait.fireSuper, "Must wait >=220ms after Hypercharge tap before firing Super so Hyper activates first!");
 
             pylaFight.hyperReady = false;
             ShellyBrain.Decision dp2 = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 5300L);
-            assertTrue(dp2.fireSuper, "PYLA_AI mode must fire Super right after Hypercharge when enemy is hittable!");
+            assertTrue(dp2.fireSuper, "PYLA_AI mode must fire Super right after Hypercharge activation delay!");
 
             pylaFight.superReady = false;
             pylaFight.enemyRange = 0.30f; // inside safe_range (0.42) -> must step back while attacking!

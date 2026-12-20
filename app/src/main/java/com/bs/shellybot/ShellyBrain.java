@@ -829,17 +829,19 @@ public final class ShellyBrain {
         d.aimDy = mag > 0.001f ? (ady / mag) : 0f;
         d.autoTapAim = true;
 
-        // Hypercharge rule: press ONLY when Super is also ready AND enemy is inside small radius (<=45% KILL_ZONE_RANGE)!
+        // Hypercharge rule: press FIRST, ONLY when Super is also ready AND enemy is inside small radius (<=45% KILL_ZONE_RANGE)!
         if (cfg.autoHyper && obs.hyperReady && obs.superReady
                 && obs.enemyRange <= KILL_ZONE_RANGE && (nowMs - lastHyperMs) > 4500L) {
             d.tapHyper = true;
             lastHyperMs = nowMs;
+            lastFireMs = nowMs;
             hyperActiveUntilMs = nowMs + 5000L;
             return;
         }
 
-        // PylaAI Super rule
-        if (cfg.autoSuper && obs.superReady && obs.enemyRange <= PYLA_SUPER_RANGE) {
+        // PylaAI Super rule: never dump normal Super before ready Hypercharge activates!
+        boolean holdSuperForHyper = cfg.autoHyper && obs.hyperReady && (nowMs - lastHyperMs) > 4500L;
+        if (cfg.autoSuper && obs.superReady && !holdSuperForHyper && obs.enemyRange <= PYLA_SUPER_RANGE) {
             if ((nowMs - lastFireMs) >= 220L) {
                 d.fireSuper = true;
                 lastFireMs = nowMs;
@@ -974,11 +976,12 @@ public final class ShellyBrain {
 
         boolean wallBlockingShot = obs.scene != null && obs.scene.calibrated && !obs.scene.enemyLos;
 
-        // 1. Purple Hypercharge: press ONLY when Super is also ready AND enemy is inside small radius (<=45% KILL_ZONE_RANGE)!
+        // 1. Purple Hypercharge: press FIRST, ONLY when Super is also ready AND enemy is inside small radius (<=45% KILL_ZONE_RANGE)!
         if (cfg.autoHyper && obs.hyperReady && obs.superReady
                 && obs.enemyRange <= KILL_ZONE_RANGE && (nowMs - lastHyperMs) > 4500L) {
             d.tapHyper = true;
             lastHyperMs = nowMs;
+            lastFireMs = nowMs;
             hyperActiveUntilMs = nowMs + 5000L;
             return;
         }
@@ -998,9 +1001,10 @@ public final class ShellyBrain {
             return;
         }
 
-        // 3. SUPER SHELL (6480 dmg at point-blank + breaks walls if enemy is right behind a wall within 0.45!):
+        // 3. SUPER SHELL (6480 dmg at point-blank + breaks walls): never dump normal Super before ready Hypercharge activates!
+        boolean holdSuperForHyper = cfg.autoHyper && obs.hyperReady && (nowMs - lastHyperMs) > 4500L;
         float superMaxRange = hyperActive ? 0.56f : (obs.selfHp < 0.28f ? 0.65f : KILL_ZONE_RANGE);
-        if (cfg.autoSuper && obs.superReady && obs.enemyRange <= superMaxRange
+        if (cfg.autoSuper && obs.superReady && !holdSuperForHyper && obs.enemyRange <= superMaxRange
                 && (!wallBlockingShot || obs.enemyRange <= KILL_ZONE_RANGE)) {
             d.fireSuper = true;
             lastFireMs = nowMs;
