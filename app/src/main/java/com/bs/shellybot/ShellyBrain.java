@@ -272,6 +272,9 @@ public final class ShellyBrain {
                 case AFK:
                     stateLabel = computeAfkBushMove(obs, cfg, aspect, hyperActive, nowMs, d);
                     break;
+                case PYLA_AI:
+                    stateLabel = computePylaAiMove(obs, aspect, nowMs, d);
+                    break;
                 case BALANCED:
                 default:
                     stateLabel = computeBalancedMove(obs, cfg, aspect, hyperActive, gadgetActive, nowMs, d);
@@ -348,7 +351,11 @@ public final class ShellyBrain {
         }
 
         d.closeCombatMove = d.closeCombatMove || (obs.hasEnemy && obs.enemyRange <= 0.55f);
-        evaluateShellyDamageCurveFire(obs, cfg, aspect, hyperActive, gadgetActive, spammingCloseBox, nowMs, d);
+        if (cfg.mode == BotConfig.Mode.PYLA_AI) {
+            evaluatePylaAiFire(obs, cfg, aspect, spammingCloseBox, nowMs, d);
+        } else {
+            evaluateShellyDamageCurveFire(obs, cfg, aspect, hyperActive, gadgetActive, spammingCloseBox, nowMs, d);
+        }
 
         if (d.tapHyper) {
             stateLabel = "🟣 ГІПЕРЗАРЯД!";
@@ -613,6 +620,183 @@ public final class ShellyBrain {
             out.longHoldMove = false;
         }
         return "Фарм банки 🟩";
+    }
+
+    /**
+     * Faithful Java port of PylaAI's official showdown_survivor.pyla playstyle:
+     * 1. avoid_poison_gas() in 3-tile radius around player
+     * 2. If enemy visible: move toward if > safe_range (0.42), kite away if <= safe_range,
+     *    trying (dx,dy) -> (dx,0) -> (0,dy) skipping wall-blocked directions (+ A* fallback)
+     * 3. If no enemy: patrol toward map center (0.50, 0.50) avoiding blocked walls
+     */
+    private String computePylaAiMove(ShellyVision.Observation obs, float aspect, long nowMs, Decision out) {
+        final float PYLA_SAFE_RANGE = 0.42f;
+
+        // 1. avoid_poison_gas (3-tile check on neural/text grid)
+        if (obs.scene != null && obs.scene.calibrated) {
+            int gx = obs.scene.selfGx;
+            int gy = obs.scene.selfGy;
+            int up = 0, down = 0, left = 0, right = 0;
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dx = -3; dx <= 3; dx++) {
+                    if (obs.scene.at(gx + dx, gy + dy) == 'X') {
+                        if (dy < 0) up++; else if (dy > 0) down++;
+                        if (dx < 0) left++; else if (dx > 0) right++;
+                    }
+                }
+            }
+            if (up + down + left + right > 0) {
+                float px = (left > right) ? 1f : (right > left ? -1f : 0f);
+                float py = (up > down) ? 1f : (down > up ? -1f : 0f);
+                if (px != 0f || py != 0f) {
+                    out.moveX = px;
+                    out.moveY = py;
+                    out.longHoldMove = true;
+                    return "PylaAI: від газу!";
+                }
+            }
+        }
+
+        // 2. Enemy engagement: approach if > safe_range, step back if <= safe_range, choosing first unblocked axis
+        if (obs.hasEnemy) {
+            float dirX = obs.enemyDx * aspect;
+            float dirY = obs.enemyDy;
+            boolean approach = obs.enemyRange > PYLA_SAFE_RANGE;
+            float tx = approach ? dirX : -dirX;
+            float ty = approach ? dirY : -dirY;
+
+            if (pickFirstUnblockedPylaMove(obs.scene, tx, ty, out)) {
+                out.longHoldMove = approach && obs.enemyRange > 0.65f;
+                return approach ? "PylaAI: зближення" : "PylaAI: тримаю дист.";
+            }
+            if (obs.scene != null && obs.scene.calibrated && approach) {
+                TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 2,
+                        obs.scene.nxToGx(obs.enemyX), obs.scene.nyToGy(obs.enemyY), aspect);
+                if (ps.found) {
+                    out.moveX = ps.dirX;
+                    out.moveY = ps.dirY;
+                    out.longHoldMove = false;
+                    return "PylaAI: обхід стіни";
+                }
+            }
+            out.moveX = tx;
+            out.moveY = ty;
+            out.longHoldMove = false;
+            return approach ? "PylaAI: атака" : "PylaAI: відхід";
+        }
+
+        // 3. no_enemy_movement(): head to map center (0.50, 0.50); if already near center, gentle patrol offset
+        float dx = (0.50f - obs.selfX) * aspect;
+        float dy = 0.50f - obs.selfY;
+        if (Math.hypot(dx, dy) < 0.14f) {
+            if (nowMs >= nextRoamChangeMs) {
+                roamAngle += 1.35f;
+                nextRoamChangeMs = nowMs + 1600L;
+            }
+            dx = (float) Math.cos(roamAngle);
+            dy = (float) Math.sin(roamAngle);
+        }
+        if (pickFirstUnblockedPylaMove(obs.scene, dx, dy, out)) {
+            out.longHoldMove = false;
+            return "PylaAI: до центру";
+        }
+        setCommittedMapRoam(obs, aspect, nowMs, out);
+        return "PylaAI: пошук";
+    }
+
+    private static boolean pickFirstUnblockedPylaMove(TextMapEngine.SceneText st, float tx, float ty, Decision out) {
+        float[][] opts = {
+                {tx, ty},
+                {tx, 0f},
+                {0f, ty},
+                {0f, -1f}, {-1f, 0f}, {0f, 1f}, {1f, 0f}
+        };
+        for (int i = 0; i < opts.length; i++) {
+            float vx = opts[i][0];
+            float vy = opts[i][1];
+            float mag = (float) Math.hypot(vx, vy);
+            if (mag < 0.05f) continue;
+            float nx = vx / mag;
+            float ny = vy / mag;
+            if (!isPylaPathBlocked(st, nx, ny)) {
+                out.moveX = nx;
+                out.moveY = ny;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPylaPathBlocked(TextMapEngine.SceneText st, float dirX, float dirY) {
+        if (st == null || !st.calibrated) return false;
+        int sx = st.selfGx;
+        int sy = st.selfGy;
+        int stepX = dirX > 0.35f ? 1 : (dirX < -0.35f ? -1 : 0);
+        int stepY = dirY > 0.35f ? 1 : (dirY < -0.35f ? -1 : 0);
+        if (stepX == 0 && stepY == 0) return false;
+        char c1 = st.at(sx + stepX, sy + stepY);
+        if (c1 == '#' || c1 == '~' || c1 == 'X') return true;
+        char c2 = st.at(sx + stepX * 2, sy + stepY * 2);
+        return c2 == '#' || c2 == '~';
+    }
+
+    private void evaluatePylaAiFire(ShellyVision.Observation obs, BotConfig cfg, float aspect,
+                                    boolean spammingCloseBox, long nowMs, Decision d) {
+        final float PYLA_ATTACK_RANGE = 0.92f;
+        final float PYLA_SUPER_RANGE = 0.72f;
+
+        if (spammingCloseBox) {
+            d.autoTapAim = true;
+            d.fireAttack = true;
+            d.spamAttack = true;
+            virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
+            lastFireMs = nowMs;
+            return;
+        }
+        if (!obs.hasEnemy) {
+            return;
+        }
+        boolean enemyHittable = obs.scene == null || !obs.scene.calibrated || obs.scene.enemyLos;
+        if (!enemyHittable) {
+            return;
+        }
+
+        float adx = obs.enemyDx * aspect;
+        float ady = obs.enemyDy;
+        float mag = (float) Math.hypot(adx, ady);
+        d.aimDx = mag > 0.001f ? (adx / mag) : 1f;
+        d.aimDy = mag > 0.001f ? (ady / mag) : 0f;
+        d.autoTapAim = true;
+
+        // PylaAI Super + Hypercharge rule
+        if (cfg.autoSuper && obs.superReady && obs.enemyRange <= PYLA_SUPER_RANGE) {
+            if (cfg.autoHyper && obs.hyperReady && (nowMs - lastHyperMs) > 4500L) {
+                d.tapHyper = true;
+                lastHyperMs = nowMs;
+                hyperActiveUntilMs = nowMs + 5000L;
+                return;
+            }
+            if ((nowMs - lastFireMs) >= 220L) {
+                d.fireSuper = true;
+                lastFireMs = nowMs;
+                return;
+            }
+        }
+
+        // PylaAI Attack + Gadget rule inside attack_range when enemy_hittable
+        if (obs.enemyRange <= PYLA_ATTACK_RANGE) {
+            if (cfg.autoGadget && obs.gadgetReady && (nowMs - lastGadgetMs) > 6500L) {
+                d.tapGadget = true;
+                lastGadgetMs = nowMs;
+                gadgetActiveUntilMs = nowMs + 5000L;
+                return;
+            }
+            if ((nowMs - lastFireMs) >= 240L) {
+                d.fireAttack = true;
+                virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
+                lastFireMs = nowMs;
+            }
+        }
     }
 
     private String computeSurvivalMove(ShellyVision.Observation obs, BotConfig cfg, float aspect,

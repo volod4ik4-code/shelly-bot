@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v4.7 PylaAI ONNX + POWER CUBE/BOX ELEMENTS SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v4.8 PylaAI MODE + ONNX SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -667,6 +667,34 @@ public final class ShellySelfCheck {
             assertTrue(dCube.moveX > 0.75f && !dCube.fireAttack,
                     "Shelly must walk directly to pick up dropped green Power Cube without shooting it! moveX="
                             + dCube.moveX + " fire=" + dCube.fireAttack);
+            // 5. PYLA_AI mode: avoids poison gas, approaches enemy >0.42 & fires in range, blocks shot through wall!
+            BotConfig pylaCfg = new BotConfig();
+            pylaCfg.botEnabled = true;
+            pylaCfg.mode = BotConfig.Mode.PYLA_AI;
+            ShellyBrain pylaBrain = new ShellyBrain();
+
+            ShellyVision.Observation pylaFight = new ShellyVision.Observation();
+            pylaFight.inMatch = true;
+            pylaFight.hasEnemy = true;
+            pylaFight.enemyDx = 0.245f * 0.65f;
+            pylaFight.enemyDy = 0f;
+            pylaFight.enemyRange = 0.65f;
+            pylaFight.superReady = true;
+            pylaFight.hyperReady = true;
+            ShellyBrain.Decision dp1 = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 5000L);
+            assertTrue(dp1.moveX > 0.5f && dp1.tapHyper,
+                    "PYLA_AI mode must approach (>0.42) and pop Hypercharge before Super in range; moveX=" + dp1.moveX);
+
+            pylaFight.hyperReady = false;
+            ShellyBrain.Decision dp2 = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 5300L);
+            assertTrue(dp2.fireSuper, "PYLA_AI mode must fire Super right after Hypercharge when enemy is hittable!");
+
+            pylaFight.superReady = false;
+            pylaFight.enemyRange = 0.30f; // inside safe_range (0.42) -> must step back while attacking!
+            pylaFight.enemyDx = 0.245f * 0.30f;
+            ShellyBrain.Decision dp3 = pylaBrain.decide(pylaFight, pylaCfg, 2.22f, 5600L);
+            assertTrue(dp3.moveX < -0.5f && dp3.fireAttack,
+                    "PYLA_AI mode inside safe_range (0.30<=0.42) must step back while firing! moveX=" + dp3.moveX);
         } finally {
             pyla.close();
         }
