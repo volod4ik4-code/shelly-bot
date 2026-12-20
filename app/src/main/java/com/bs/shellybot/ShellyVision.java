@@ -292,7 +292,8 @@ public final class ShellyVision {
                 float range = computeShellyRange(dx, dy);
 
                 // Showdown pastel mint-green toxic poison gas ANYWHERE in arena (measured RGB ~(155, 244, 136))
-                boolean isAcidRiver = g > 185 && r < 72 && b > 35 && b < 115 && (g - r) > 130 && (g - b) > 95;
+                boolean isAcidRiver = (g > 206 && r < 90 && b > 30 && b < 118 && (g - r) > 115 && (g - b) > 85)
+                        || (g > 188 && r < 42 && b > 35 && b < 105 && (g - r) > 150 && (g - b) > 90);
                 boolean isBlueWater = b > g + 22 && b > 150 && r < 95 && (b - r) > 95;
                 boolean isPastelGas = g > 205 && r > 118 && r < 198 && b > 105 && b < 178
                         && (g - r) > 42 && (g - b) > 52;
@@ -776,15 +777,18 @@ public final class ShellyVision {
     // Covers classic green grass, spooky/mortuary teal bushes, desert golden-yellow/olive bushes,
     // and 50%-transparent faded bushes when Shelly stands inside them.
     static boolean isBushPixel(int r, int g, int b, boolean allowFaded) {
-        // Never treat neon-green acid rivers or pastel mint poison gas as bushes
-        if (g > 185 && r < 72 && b > 35 && b < 115 && (g - r) > 130 && (g - b) > 95) return false;
+        // Never treat neon-green acid rivers/pipes or pastel mint poison gas as bushes
+        if ((g > 206 && r < 90 && b > 30 && b < 118 && (g - r) > 115 && (g - b) > 85)
+                || (g > 188 && r < 42 && b > 35 && b < 105 && (g - r) > 150 && (g - b) > 90)) return false;
         if (g > 205 && r > 118 && r < 198 && b > 105 && b < 178 && (g - r) > 42 && (g - b) > 52) return false;
         // Never treat blue water ponds as bushes
         if (b > g + 22 && b > 150 && r < 95 && (b - r) > 95) return false;
+        // Reject dark-green metal sewer/acid pipe walls (measured RGB ~(17..28, 114..132, 43..68) on t_005)
+        if (r < 32 && g < 134 && b < 76) return false;
 
         if (!allowFaded) {
-            boolean greenBush = g > 108 && g < 220 && r >= 15 && r < 130 && b < 115
-                    && (g - r) > 36 && (g - b) > 36;
+            boolean greenBush = g > 132 && g < 208 && r >= 30 && r < 125 && b < 95
+                    && (g - r) > 42 && (g - b) > 48;
             boolean tealBush = g > 88 && g < 205 && b > 80 && b < 198 && r < 88
                     && (g - r) > 38 && (b - r) > 28 && (b - g) <= 22;
             boolean desertBush = r > 150 && r < 248 && g > 140 && g < 235 && b < 85

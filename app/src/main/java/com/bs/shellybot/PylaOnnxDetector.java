@@ -222,7 +222,7 @@ public final class PylaOnnxDetector {
         }
 
         if (cachedTileClassIds != null) {
-            decodeTerrainMap(cachedTileClassIds, cachedTileMeta, res);
+            decodeTerrainMap(cachedTileClassIds, cachedTileMeta, argb, w, h, res);
         }
 
         res.lastInferMs = (int) ((System.nanoTime() - t0) / 1_000_000L);
@@ -310,7 +310,7 @@ public final class PylaOnnxDetector {
         }
     }
 
-    private static void decodeTerrainMap(byte[] cids, float[] tm, PylaResult res) {
+    private static void decodeTerrainMap(byte[] cids, float[] tm, int[] argb, int srcW, int srcH, PylaResult res) {
         res.hasTileMap = true;
         float padX = tm[1];
         float padY = tm[2];
@@ -337,7 +337,17 @@ public final class PylaOnnxDetector {
                 if (cid == 1 || cid == 3 || cid == 5 || cid == 6 || cid == 13) {
                     ch = '#';
                 } else if (cid == 2) {
-                    ch = '*';
+                    // Guard against green sewer/acid pipes misclassified as bush: check actual cell RGB
+                    int sx = clampInt(Math.round(nx * srcW), 0, srcW - 1);
+                    int sy = clampInt(Math.round(ny * srcH), 0, srcH - 1);
+                    int rgb = argb[sy * srcW + sx];
+                    int rr = (rgb >> 16) & 0xFF;
+                    int gg = (rgb >> 8) & 0xFF;
+                    int bb = rgb & 0xFF;
+                    boolean neonAcid = (gg > 206 && rr < 90 && bb > 30 && bb < 118 && (gg - rr) > 115 && (gg - bb) > 85)
+                            || (gg > 188 && rr < 42 && bb > 35 && bb < 105 && (gg - rr) > 150 && (gg - bb) > 90);
+                    boolean darkPipe = rr < 32 && gg < 134 && bb < 76;
+                    ch = neonAcid ? '~' : (darkPipe ? '#' : '*');
                 } else if (cid == 4) {
                     ch = '~';
                 } else if (cid == 14) {

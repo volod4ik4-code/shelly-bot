@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v4.4 PylaAI ONNX + STRICT WALL LOS SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v4.5 PylaAI ONNX + PIPE FILTER SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -585,6 +585,11 @@ public final class ShellySelfCheck {
         ShellyBrain.Decision dWall = new ShellyBrain().decide(behindWall, wallCfg, 2.22f, 1000L);
         assertTrue(!dWall.fireAttack && !dWall.tapGadget,
                 "Shelly MUST NOT waste normal attack or gadget shooting into a 1-tile wall at point-blank!");
+
+        // Green metal pipes (21,121,55) and neon acid pipe rims (78,216,104) MUST NOT be classified as bushes!
+        assertTrue(!ShellyVision.isBushPixel(21, 121, 55, false), "Dark green pipe wall must NOT be a bush!");
+        assertTrue(!ShellyVision.isBushPixel(78, 216, 104, false), "Neon acid pipe rim must NOT be a bush!");
+        assertTrue(ShellyVision.isBushPixel(51, 189, 50, false), "Classic green grass bush must STILL match!");
     }
 
     private static void testPylaOnnxNeuralEngineOnRealFrames() throws Exception {

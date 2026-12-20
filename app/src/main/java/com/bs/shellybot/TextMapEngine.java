@@ -141,7 +141,8 @@ public final class TextMapEngine {
                         int g = (c >> 8) & 0xFF;
                         int b = c & 0xFF;
 
-                        boolean isAcid = g > 185 && r < 72 && b > 35 && b < 115 && (g - r) > 130 && (g - b) > 95;
+                        boolean isAcid = (g > 206 && r < 90 && b > 30 && b < 118 && (g - r) > 115 && (g - b) > 85)
+                                || (g > 188 && r < 42 && b > 35 && b < 105 && (g - r) > 150 && (g - b) > 90);
                         boolean isBlueW = b > g + 22 && b > 150 && r < 95 && (b - r) > 95;
                         boolean isGas = g > 205 && r > 118 && r < 198 && b > 105 && b < 178
                                 && (g - r) > 42 && (g - b) > 52;
@@ -283,7 +284,8 @@ public final class TextMapEngine {
                 int b = c & 0xFF;
 
                 // Exclude acid, blue water, gas, bushes, wooden crates, crimson HP bars
-                if (g > 185 && r < 72 && b > 35 && b < 115 && (g - r) > 130) continue;
+                if ((g > 206 && r < 90 && b > 30 && b < 118 && (g - r) > 115)
+                        || (g > 188 && r < 42 && b > 35 && b < 105 && (g - r) > 150)) continue;
                 if (b > g + 22 && b > 150 && r < 95 && (b - r) > 95) continue;
                 if (g > 205 && r > 118 && r < 198 && b > 105 && b < 178 && (g - r) > 42) continue;
                 if (ShellyVision.isBushPixel(r, g, b, false)) continue;
