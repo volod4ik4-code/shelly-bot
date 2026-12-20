@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -319,8 +320,8 @@ public class MainActivity extends Activity {
             Intent svc = new Intent(this, OverlayBotService.class);
             svc.setAction(OverlayBotService.ACTION_START_OVERLAY_ONLY);
             startOverlayService(svc);
-            Toast.makeText(this, "Меню запущено зверху! Зайди в бій і тисни ▶ СТАРТ.", Toast.LENGTH_LONG).show();
-            moveTaskToBack(true);
+            Toast.makeText(this, "Меню запущено зверху! Відкриваю Brawl Stars...", Toast.LENGTH_SHORT).show();
+            launchBrawlStarsApp();
             return;
         }
         MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -345,15 +346,62 @@ public class MainActivity extends Activity {
                 svc.putExtra(OverlayBotService.EXTRA_RESULT_CODE, resultCode);
                 svc.putExtra(OverlayBotService.EXTRA_RESULT_DATA, data);
                 startOverlayService(svc);
-                Toast.makeText(this, "Зір бота активний! Зайди в бій і тисни ▶ СТАРТ зверху.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Зір бота активний! Відкриваю Brawl Stars...", Toast.LENGTH_SHORT).show();
+                launchBrawlStarsApp();
             } else {
                 svc.setAction(OverlayBotService.ACTION_START_OVERLAY_ONLY);
                 startOverlayService(svc);
                 Toast.makeText(this, "Запущено без запису екрана (режим авто-руху). У бою тисни ▶ СТАРТ.", Toast.LENGTH_LONG).show();
+                moveTaskToBack(true);
             }
-            moveTaskToBack(true);
             refreshStatuses();
         }
+    }
+
+    private void launchBrawlStarsApp() {
+        PackageManager pm = getPackageManager();
+        BotConfig cfg = BotConfig.get();
+
+        // 1. Prefer the exact custom Brawl Stars copy previously opened by the user
+        String lastPkg = cfg.lastExternalPackage;
+        if (lastPkg != null && !lastPkg.isEmpty() && cfg.matchesTargetGame(lastPkg)) {
+            if (tryStartPackage(pm, lastPkg)) return;
+        }
+
+        // 2. Try standard Brawl Stars package
+        if (tryStartPackage(pm, "com.supercell.brawlstars")) return;
+
+        // 3. Scan installed launcher apps matching targetPackageFilter (custom BS / Null's / Retro / etc.)
+        try {
+            Intent mainQuery = new Intent(Intent.ACTION_MAIN);
+            mainQuery.addCategory(Intent.CATEGORY_LAUNCHER);
+            java.util.List<ResolveInfo> apps = pm.queryIntentActivities(mainQuery, 0);
+            if (apps != null) {
+                for (ResolveInfo ri : apps) {
+                    if (ri.activityInfo == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    if (pkg != null && !pkg.equals(getPackageName()) && cfg.matchesTargetGame(pkg)) {
+                        if (tryStartPackage(pm, pkg)) return;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        moveTaskToBack(true);
+    }
+
+    private boolean tryStartPackage(PackageManager pm, String pkg) {
+        try {
+            Intent launch = pm.getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                startActivity(launch);
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private void startOverlayService(Intent svc) {

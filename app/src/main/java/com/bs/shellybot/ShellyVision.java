@@ -224,6 +224,7 @@ public final class ShellyVision {
         // 2. Grid scan: arena motion, poison gas, acid rivers, water ponds, bushes, projectiles
         int darkCount = 0;
         int arenaToneCount = 0;
+        int blueBgCount = 0;
         int sampleTotal = 0;
 
         int stepX = Math.max(1, width / GRID_W);
@@ -253,6 +254,7 @@ public final class ShellyVision {
                 sampleTotal++;
                 if (luma < 22) darkCount++;
                 if (luma > 38 && luma < 228) arenaToneCount++;
+                if (b > 160 && g > 80 && g < 168 && r < 98 && (b - r) > 68) blueBgCount++;
 
                 if (nx > 0.25f && nx < 0.75f && ny > 0.20f && ny < 0.78f) {
                     if (hasPrevFrame) {
@@ -307,7 +309,7 @@ public final class ShellyVision {
                     boolean tealBush = g > 125 && g < 195 && b > 115 && b < 185 && r < 75 && (g - r) > 65;
                     if (classicBush || tealBush) {
                         if (range < 0.28f) nearBushHits++;
-                        if (range > 0.18f && range < bestBushDist) {
+                        if (range > 0.10f && range < bestBushDist) {
                             bestBushDist = range;
                             obs.hasBush = true;
                             obs.bushDx = dx;
@@ -354,8 +356,8 @@ public final class ShellyVision {
         float bestEnemyRange = 99f;
         float bestEnemyBarY = 0f;
         int minRun = Math.max(5, width / 60);
-        int eyStart = (int) (height * 0.02f);
-        int eyEnd = (int) (height * 0.92f);
+        int eyStart = (int) (height * 0.095f);
+        int eyEnd = (int) (height * 0.87f);
         int exStart = (int) (width * 0.04f);
         int exEnd = (int) (width * 0.96f);
 
@@ -370,8 +372,8 @@ public final class ShellyVision {
                 boolean excluded = (nx < 0.24f && ny > 0.58f)
                         || (nx > 0.61f && ny > 0.56f)
                         || isInsideOverlay(nx, ny, cfg)
-                        || (bestSelfFound && Math.abs(nx - barCenterX) < 0.052f
-                        && ny >= barCenterY - 0.035f && ny <= barCenterY + 0.115f);
+                        || (bestSelfFound && Math.abs(nx - barCenterX) < 0.030f
+                        && ny >= barCenterY - 0.025f && ny <= barCenterY + 0.095f);
                 boolean isCrimsonHp = !excluded && isCrimsonHpPixel(argb[y * width + x]);
                 if (isCrimsonHp) {
                     if (run == 0) runStartX = x;
@@ -379,12 +381,12 @@ public final class ShellyVision {
                     lastRedX = x;
                     gap = 0;
                 } else {
-                    if (run > 0 && gap < 2) {
+                    if (run > 0 && gap < 3) {
                         gap++;
                     } else {
-                        if (run >= minRun) {
+                        if (run >= 1) {
                             bestEnemyRange = processCrimsonBar(argb, width, height,
-                                    (runStartX + lastRedX) >> 1, y, obs, bestEnemyRange);
+                                    (runStartX + lastRedX) >> 1, y, run, minRun, obs, bestEnemyRange);
                             if (obs.hasEnemy && obs.enemyRange == bestEnemyRange) {
                                 bestEnemyBarY = ny;
                             }
@@ -394,9 +396,9 @@ public final class ShellyVision {
                     }
                 }
             }
-            if (run >= minRun) {
+            if (run >= 1) {
                 bestEnemyRange = processCrimsonBar(argb, width, height,
-                        (runStartX + lastRedX) >> 1, y, obs, bestEnemyRange);
+                        (runStartX + lastRedX) >> 1, y, run, minRun, obs, bestEnemyRange);
                 if (obs.hasEnemy && obs.enemyRange == bestEnemyRange) {
                     bestEnemyBarY = ny;
                 }
@@ -431,13 +433,14 @@ public final class ShellyVision {
         }
 
         boolean isBlackLoading = sampleTotal > 0 && (darkCount / (float) sampleTotal) > 0.65f;
+        boolean isBlueResultsBg = sampleTotal > 0 && (blueBgCount / (float) sampleTotal) > 0.42f;
         detectPlayAgainButton(argb, width, height, obs);
 
         if (obs.hasLobbyPlayBtn || isBlackLoading) {
             liveHudStreak = 0;
             noHudStreak = 0;
             wasInLiveMatch = false;
-        } else if (obs.hasCombatHud) {
+        } else if (obs.hasCombatHud && !isBlueResultsBg) {
             liveHudStreak++;
             noHudStreak = 0;
             if (liveHudStreak >= 6) {
@@ -447,18 +450,18 @@ public final class ShellyVision {
             noHudStreak++;
         }
 
-        // Only look for Showdown "Вийти"/"Выйти" when dead (no live combat HUD!)
-        if (!obs.hasLobbyPlayBtn && !obs.hasCombatHud && !isBlackLoading) {
-            if (!bestSelfFound) {
+        // Only look for Showdown "Вийти"/"Выйти" when dead / on post-match results screen (no live combat HUD!)
+        if (!obs.hasLobbyPlayBtn && (!obs.hasCombatHud || isBlueResultsBg) && !isBlackLoading) {
+            if (!bestSelfFound || isBlueResultsBg) {
                 detectShowdownBlueExitButton(argb, width, height, obs);
             }
-            if (!obs.hasExitBtn) {
+            if (!obs.hasExitBtn && !isBlueResultsBg) {
                 scanCustomExitBoxFloorIndependent(argb, width, height, obs);
             }
             // Fallback: if Shelly was actively fighting (combat HUD seen >=6 ticks) and HUD disappeared >=4 ticks, match ended!
             if (!obs.hasExitBtn && wasInLiveMatch && noHudStreak >= 4) {
                 obs.hasExitBtn = true;
-                obs.exitBtnX = 0.520f;
+                obs.exitBtnX = isBlueResultsBg ? 0.890f : 0.520f;
                 obs.exitBtnY = 0.918f;
             }
         }
@@ -493,17 +496,17 @@ public final class ShellyVision {
         int ammoOra = 0;
         int crateOraBelow = 0;
         int riverGreenBelow = 0;
-        for (int dy = 1; dy <= 10 && (y + dy) < h; dy++) {
+        for (int dy = 1; dy <= 9 && (y + dy) < h; dy++) {
             int row = (y + dy) * w;
-            for (int dx = -6; dx <= 6; dx++) {
+            for (int dx = -5; dx <= 5; dx++) {
                 int px = clampInt(cx + dx, 0, w - 1);
                 int c = argb[row + px];
                 int r = (c >> 16) & 0xFF;
                 int g = (c >> 8) & 0xFF;
                 int b = c & 0xFF;
                 boolean ora = isAmmoOrange(r, g, b);
-                if (dy <= 4 && ora) ammoOra++;
-                if (dy >= 6 && ora) crateOraBelow++;
+                if (dy <= 3 && ora) ammoOra++;
+                if (dy >= 5 && ora) crateOraBelow++;
                 if (dy >= 2 && dy <= 6 && g > 195 && (g - r) > 125) riverGreenBelow++;
             }
         }
@@ -513,8 +516,9 @@ public final class ShellyVision {
 
         int sc = run * 3 + ammoOra * 28 + Math.min(10, whiteDigits) * 10
                 + Math.min(12, greenAbove) * 6 - riverGreenBelow * 6 - crateOraBelow * 8;
-        if (whiteDigits == 0 && ammoOra == 0) {
-            // Keep synthetic unit-test green bar valid as low-priority fallback
+        if (whiteDigits < 2) {
+            // Prevents Shelly's neon-green foot ring next to a wooden crate (0 white HP digits) from beating her real overhead HP bar,
+            // while keeping synthetic unit-test green bar valid as low-priority fallback
             sc = Math.min(sc, 35);
         }
         float candX = cx / (float) w;
@@ -526,10 +530,11 @@ public final class ShellyVision {
     }
 
     private float processCrimsonBar(int[] argb, int w, int h, int cx, int y,
-                                    Observation obs, float currentBestEnemyRange) {
+                                    int run, int minRun, Observation obs, float currentBestEnemyRange) {
         // Reject thick crimson UI buttons (e.g. STOP / REC pill buttons are 7-10px tall with white text inside,
         // so crimson exists 4-6px above OR below; real brawler/crate HP bars at 320px are only 1-3px tall)
         int vRed = 0;
+        int nearRed = 0;
         int farAboveRed = 0;
         int farBelowRed = 0;
         for (int dy = -6; dy <= 6; dy++) {
@@ -545,20 +550,24 @@ public final class ShellyVision {
                 }
             }
             if (rowHasRed) {
+                if (Math.abs(dy) <= 2) nearRed++;
                 if (Math.abs(dy) <= 4) vRed++;
                 if (dy <= -4) farAboveRed++;
                 if (dy >= 4) farBelowRed++;
             }
         }
-        if (vRed >= 5 || farAboveRed >= 2 || farBelowRed >= 2) {
+        if (nearRed >= 4 || vRed >= 5 || ((farAboveRed >= 2 || farBelowRed >= 2) && (run >= 14 || nearRed >= 3))) {
             return currentBestEnemyRange;
         }
 
-        // Classify Showdown Power Cube Crate by wooden tan/orange cube directly underneath HP bar
+        // Classify Showdown Power Cube Crate by wooden tan/orange cube directly underneath HP bar.
+        // For low-HP crates (run 2..4, left-aligned red sliver), scan slightly right (dx = -2..+9) to cover the crate center.
+        int dx0 = run < minRun ? -1 : -5;
+        int dx1 = run < minRun ? 10 : 5;
         int tanWoodHits = 0;
         for (int dy = 3; dy <= 15 && (y + dy) < h; dy++) {
             int row = (y + dy) * w;
-            for (int dx = -5; dx <= 5; dx++) {
+            for (int dx = dx0; dx <= dx1; dx++) {
                 int px = clampInt(cx + dx, 0, w - 1);
                 int c = argb[row + px];
                 int r = (c >> 16) & 0xFF;
@@ -570,9 +579,18 @@ public final class ShellyVision {
             }
         }
 
+        if (run < minRun) {
+            // Only accept short 2..4px crimson sliver as a low-HP Power Cube crate (never as noisy enemy)
+            if (tanWoodHits >= 12) {
+                float boxCenterNx = Math.min(0.95f, (cx + 4f) / w);
+                recordPowerBoxCandidate(obs, boxCenterNx, y / (float) h);
+            }
+            return currentBestEnemyRange;
+        }
+
         float barNx = cx / (float) w;
         float barNy = y / (float) h;
-        if (tanWoodHits >= 5) {
+        if (tanWoodHits >= 11) {
             recordPowerBoxCandidate(obs, barNx, barNy);
             return currentBestEnemyRange;
         }
@@ -595,16 +613,23 @@ public final class ShellyVision {
         int r = (c >> 16) & 0xFF;
         int g = (c >> 8) & 0xFF;
         int b = c & 0xFF;
-        return r > 168 && g < 58 && b < 112 && (r - g) > 120 && (r - b) > 85;
+        // Include both bright crimson HP (R>168) and digit-outline-darkened crimson HP (R>136, G<48)
+        // Pink brick walls have G~125, safely rejected by G<56
+        return (r > 168 && g < 58 && b < 112 && (r - g) > 120 && (r - b) > 85)
+                || (r > 136 && g < 48 && b < 95 && (r - g) > 105 && (r - b) > 75);
     }
 
     private static boolean hasUnchargedCombatHud(int[] argb, int w, int h) {
-        // Steel-blue Super skull circle at (0.665..0.730, 0.68..0.81)
+        // Steel-blue Super skull circle at (0.665..0.730, 0.68..0.81):
+        // Must contain steel-blue circle + dark navy outer ring + bright white skull pixels
+        // (rejects flat blue "Место: X" background & teal bushes!)
         int sx0 = clampInt((int) (w * 0.665f), 0, w - 1);
         int sx1 = clampInt((int) (w * 0.730f), 0, w - 1);
         int sy0 = clampInt((int) (h * 0.68f), 0, h - 1);
         int sy1 = clampInt((int) (h * 0.81f), 0, h - 1);
         int supHits = 0;
+        int supDark = 0;
+        int supWhite = 0;
         int supTot = 0;
         for (int y = sy0; y <= sy1; y++) {
             int row = y * w;
@@ -614,19 +639,27 @@ public final class ShellyVision {
                 int r = (c >> 16) & 0xFF;
                 int g = (c >> 8) & 0xFF;
                 int b = c & 0xFF;
+                int luma = (r * 77 + g * 150 + b * 29) >> 8;
                 if (b > 115 && g > 85 && r < 105 && (b - r) > 35) supHits++;
+                if (luma < 58 && b >= r) supDark++;
+                if (r > 140 && g > 155 && b > 170) supWhite++;
             }
         }
-        if (supTot > 0 && (supHits / (float) supTot) >= 0.12f) {
+        if (supTot > 0 && (supHits / (float) supTot) >= 0.12f
+                && (supDark / (float) supTot) >= 0.08f
+                && (supWhite / (float) supTot) >= 0.015f) {
             return true;
         }
 
-        // Purple Hypercharge ring at (0.610..0.675, 0.82..0.95)
+        // Purple Hypercharge ring at (0.610..0.675, 0.82..0.95):
+        // Must also contain dark button interior + bright white flame icon (rejects purple walls on Поражение!)
         int hx0 = clampInt((int) (w * 0.610f), 0, w - 1);
         int hx1 = clampInt((int) (w * 0.675f), 0, w - 1);
         int hy0 = clampInt((int) (h * 0.82f), 0, h - 1);
         int hy1 = clampInt((int) (h * 0.95f), 0, h - 1);
         int hypHits = 0;
+        int hypDark = 0;
+        int hypWhite = 0;
         int hypTot = 0;
         for (int y = hy0; y <= hy1; y++) {
             int row = y * w;
@@ -636,10 +669,15 @@ public final class ShellyVision {
                 int r = (c >> 16) & 0xFF;
                 int g = (c >> 8) & 0xFF;
                 int b = c & 0xFF;
+                int luma = (r * 77 + g * 150 + b * 29) >> 8;
                 if (b > 135 && r > 75 && (b - g) > 48) hypHits++;
+                if (luma < 55) hypDark++;
+                if (r > 150 && g > 140 && b > 175) hypWhite++;
             }
         }
-        return hypTot > 0 && (hypHits / (float) hypTot) >= 0.10f;
+        return hypTot > 0 && (hypHits / (float) hypTot) >= 0.10f
+                && (hypDark / (float) hypTot) >= 0.08f
+                && (hypWhite / (float) hypTot) >= 0.015f;
     }
 
     private static void detectPlayAgainButton(int[] argb, int w, int h, Observation obs) {

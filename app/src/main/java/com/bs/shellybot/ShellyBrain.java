@@ -78,6 +78,8 @@ public final class ShellyBrain {
     private float anchorSelfX = 0.50f;
     private float anchorSelfY = 0.50f;
     private long anchorMoveStartMs = 0L;
+    private long lastAfkNudgeMs = 0L;
+    private int afkNudgeSign = 1;
 
     public Decision decide(ShellyVision.Observation obs, BotConfig cfg, float screenAspect, long nowMs) {
         if (!cfg.botEnabled) {
@@ -184,9 +186,12 @@ public final class ShellyBrain {
         String stateLabel;
 
         boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
-        boolean spammingCloseBox = !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 0.48f;
+        boolean allowBoxFarm = cfg.mode != BotConfig.Mode.AFK;
+        boolean spammingCloseBox = allowBoxFarm && !enemyInRadar && obs.hasPowerBox
+                && !obs.inPoisonGas && obs.boxRange <= 0.48f;
 
-        if (obs.hasThreat && !spammingCloseBox) {
+        if (obs.hasThreat && !spammingCloseBox
+                && !(cfg.mode == BotConfig.Mode.AFK && obs.inBush && (!obs.hasEnemy || obs.enemyRange > 0.70f))) {
             float tpx = obs.threatDx * aspect;
             float tpy = obs.threatDy;
             if (nowMs > dodgeLockUntilMs) {
@@ -203,7 +208,7 @@ public final class ShellyBrain {
             my = tpx * dodgeSign + tpy * radialBias;
             d.longHoldMove = false;
             stateLabel = "Ухиляння!";
-        } else if (!enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 1.25f) {
+        } else if (allowBoxFarm && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas && obs.boxRange <= 1.25f) {
             stateLabel = applyPowerBoxFarmMove(obs, aspect, d);
             mx = d.moveX;
             my = d.moveY;
@@ -217,6 +222,9 @@ public final class ShellyBrain {
                     break;
                 case SURVIVAL:
                     stateLabel = computeSurvivalMove(obs, cfg, aspect, nowMs, d);
+                    break;
+                case AFK:
+                    stateLabel = computeAfkBushMove(obs, cfg, aspect, hyperActive, nowMs, d);
                     break;
                 case BALANCED:
                 default:
@@ -388,6 +396,51 @@ public final class ShellyBrain {
         return computeBalancedMove(obs, cfg, aspect, hyperActive, false, nowMs, out);
     }
 
+    private String computeAfkBushMove(ShellyVision.Observation obs, BotConfig cfg, float aspect,
+                                      boolean hyperActive, long nowMs, Decision out) {
+        // Exception 1: Enemy approaches close!
+        if (obs.hasEnemy) {
+            if (obs.enemyRange <= 0.45f || (obs.superReady && obs.enemyRange <= 0.56f)) {
+                return computeRushMove(obs, cfg, aspect, hyperActive, nowMs, out);
+            }
+            if (obs.enemyRange <= 0.78f) {
+                // Enemy walking toward our bush or spotted nearby: slip away toward safer cover/center
+                if (!obs.inBush || obs.enemyRange <= 0.62f) {
+                    setRetreatVector(obs, aspect, out);
+                    out.longHoldMove = true;
+                    return "АФК: ворог поруч!";
+                }
+            }
+        }
+        // Main AFK rule: sit quietly inside bush (tiny anti-AFK-kick nudge every 11s to avoid inactivity disconnect)
+        if (obs.inBush) {
+            if (lastAfkNudgeMs == 0L) {
+                lastAfkNudgeMs = nowMs;
+            }
+            if ((nowMs - lastAfkNudgeMs) >= 11000L) {
+                lastAfkNudgeMs = nowMs;
+                afkNudgeSign = -afkNudgeSign;
+                out.moveX = 0.25f * afkNudgeSign;
+                out.moveY = 0f;
+                out.longHoldMove = false;
+                return "😴 АФК (анти-кік)";
+            }
+            out.moveX = 0f;
+            out.moveY = 0f;
+            out.longHoldMove = false;
+            return "😴 АФК у кущах";
+        }
+        lastAfkNudgeMs = nowMs;
+        if (obs.hasBush) {
+            out.moveX = obs.bushDx * aspect;
+            out.moveY = obs.bushDy;
+            out.longHoldMove = true;
+            return "Шукаю кущі (АФК)";
+        }
+        setCommittedMapRoam(obs, aspect, nowMs, out);
+        return "Пошук кущів (АФК)";
+    }
+
     private String applyPowerBoxFarmMove(ShellyVision.Observation obs, float aspect, Decision out) {
         float bx = obs.boxDx * aspect;
         float by = obs.boxDy;
@@ -453,7 +506,7 @@ public final class ShellyBrain {
                                                boolean hyperActive, boolean gadgetActive,
                                                long nowMs, Decision d) {
         boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
-        if (!enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas) {
+        if (cfg.mode != BotConfig.Mode.AFK && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas) {
             // Almost point-blank to Power Cube box with ZERO enemies in radar -> NONSTOP ATTACK SPAM!
             if (obs.boxRange <= 0.48f) {
                 d.autoTapAim = true;
@@ -484,7 +537,10 @@ public final class ShellyBrain {
         if (!obs.hasEnemy) {
             return;
         }
-        // In AMBUSH bush, hold stealth completely until enemy enters close kill-zone (never reveal for 680 dmg!)
+        // In AMBUSH or AFK mode, never blow cover by firing at distant enemies!
+        if (cfg.mode == BotConfig.Mode.AFK && obs.enemyRange > 0.48f) {
+            return;
+        }
         if (cfg.mode == BotConfig.Mode.AMBUSH && obs.inBush && obs.enemyRange > 0.52f) {
             return;
         }

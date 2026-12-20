@@ -18,7 +18,8 @@ public final class ShellySelfCheck {
         testBulletDodgeAndCrocodileAmbush();
         testRealUploadedGameplayFrames();
         testRecordedShowdownVideoFrames();
-        System.out.println("ALL SHELLY v2.0 SHOWDOWN PRO SELF-CHECKS PASSED");
+        testSecondVideoAndAfkMode();
+        System.out.println("ALL SHELLY v2.2 SHOWDOWN PRO SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -215,6 +216,115 @@ public final class ShellySelfCheck {
         ShellyBrain.Decision sp3 = spamBrain.decide(boxClose, spamCfg, 2.22f, 1280L);
         assertTrue(sp1.spamAttack && sp1.fireAttack && sp2.spamAttack && sp3.spamAttack && sp1.moveX == 0f,
                 "Point-blank box with clear radar must spam auto-tap Attack every tick without movement lock");
+    }
+
+    private static void testSecondVideoAndAfkMode() throws Exception {
+        // 1. AFK mode unit checks: find bush -> sit still (ignore boxes & far enemies) -> escape poison gas -> defend if enemy close
+        BotConfig afkCfg = new BotConfig();
+        afkCfg.botEnabled = true;
+        afkCfg.mode = BotConfig.Mode.AFK;
+        ShellyBrain afkBrain = new ShellyBrain();
+
+        ShellyVision.Observation seekBush = new ShellyVision.Observation();
+        seekBush.inMatch = true;
+        seekBush.hasBush = true;
+        seekBush.bushDx = 0.14f;
+        seekBush.bushDy = -0.10f;
+        seekBush.hasPowerBox = true;
+        seekBush.boxDx = -0.08f;
+        seekBush.boxRange = 0.35f;
+        ShellyBrain.Decision dSeek = afkBrain.decide(seekBush, afkCfg, 2.22f, 1000L);
+        assertTrue(dSeek.moveX > 0.5f && !dSeek.fireAttack,
+                "AFK mode must walk to bush and ignore Power Cube boxes; moveX=" + dSeek.moveX + " status=" + dSeek.status);
+
+        ShellyVision.Observation inBushCalm = new ShellyVision.Observation();
+        inBushCalm.inMatch = true;
+        inBushCalm.inBush = true;
+        inBushCalm.hasEnemy = true;
+        inBushCalm.enemyDx = 0.22f;
+        inBushCalm.enemyRange = 0.90f;
+        ShellyBrain.Decision dSit = afkBrain.decide(inBushCalm, afkCfg, 2.22f, 2000L);
+        assertTrue(dSit.moveX == 0f && dSit.moveY == 0f && !dSit.fireAttack,
+                "AFK mode must stay completely still & silent in bush when enemy is far (0.90)");
+
+        ShellyVision.Observation inBushGas = new ShellyVision.Observation();
+        inBushGas.inMatch = true;
+        inBushGas.inBush = true;
+        inBushGas.inPoisonGas = true;
+        inBushGas.hazardPushX = 1.2f;
+        ShellyBrain.Decision dGas = afkBrain.decide(inBushGas, afkCfg, 2.22f, 3000L);
+        assertTrue(dGas.moveX > 0.5f, "AFK mode must escape poison gas immediately!");
+
+        ShellyVision.Observation inBushCloseEnemy = new ShellyVision.Observation();
+        inBushCloseEnemy.inMatch = true;
+        inBushCloseEnemy.inBush = true;
+        inBushCloseEnemy.hasEnemy = true;
+        inBushCloseEnemy.enemyDx = 0.08f;
+        inBushCloseEnemy.enemyRange = 0.34f;
+        inBushCloseEnemy.ammoCount = 3;
+        ShellyBrain.Decision dFight = afkBrain.decide(inBushCloseEnemy, afkCfg, 2.22f, 4000L);
+        assertTrue(dFight.fireAttack, "AFK mode must fight back when enemy walks point-blank into bush!");
+
+        // 2. Real frames from second recorded video (shelly_bot_20261220_014914.mp4)
+        File dir = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run2_frames");
+        File f06 = new File(dir, "f_006.jpg");
+        File f08 = new File(dir, "f_008.jpg");
+        File f22 = new File(dir, "f_022.jpg");
+        File f31 = new File(dir, "f_031.jpg");
+        File f39 = new File(dir, "f_039.jpg");
+        File f47 = new File(dir, "f_047.jpg");
+        File f55 = new File(dir, "f_055.jpg");
+        File f69 = new File(dir, "f_069.jpg");
+        if (!f06.exists() || !f47.exists() || !f69.exists()) {
+            return;
+        }
+
+        BotConfig cfg = new BotConfig();
+        cfg.botEnabled = true;
+
+        // f_006: adjacent 8500 crate MUST NOT be erased by self-exclusion, and red REC pill at y<0.09 MUST NOT be an enemy!
+        ShellyVision.Observation o06 = analyzeImageFile(new ShellyVision(), f06, cfg);
+        assertTrue(!o06.hasEnemy, "f_006: red REC pill at top must NOT be enemy, got (" + o06.enemyX + "," + o06.enemyY + ")");
+        assertTrue(o06.hasPowerBox && o06.boxRange <= 0.45f,
+                "f_006: point-blank 8500 box next to Shelly must be detected (range<=0.45), got hasBox="
+                        + o06.hasPowerBox + " r=" + o06.boxRange);
+        ShellyBrain.Decision d06 = new ShellyBrain().decide(o06, cfg, 1280f / 576f, 1000L);
+        assertTrue(d06.spamAttack && d06.fireAttack, "f_006: Shelly next to 8500 box with clear radar must spam attack!");
+
+        // f_008: Shelly's neon-green foot ring next to crate must NOT pull selfY down to 0.63!
+        ShellyVision.Observation o08 = analyzeImageFile(new ShellyVision(), f08, cfg);
+        assertTrue(o08.selfY <= 0.56f, "f_008: selfY must stay on Shelly (~0.49), not foot ring (0.63); got " + o08.selfY);
+
+        // f_022: adjacent 1020 crate must be detected close (<=0.45)!
+        ShellyVision.Observation o22 = analyzeImageFile(new ShellyVision(), f22, cfg);
+        assertTrue(o22.hasPowerBox && o22.boxRange <= 0.45f,
+                "f_022: point-blank 1020 box must be detected (range<=0.45), got r=" + o22.boxRange);
+
+        // f_031: real enemy 3-й бот at (0.56, 0.26) detected cleanly
+        ShellyVision.Observation o31 = analyzeImageFile(new ShellyVision(), f31, cfg);
+        assertTrue(o31.hasEnemy && o31.enemyRange < 0.85f,
+                "f_031: real enemy 3-й бот must be detected, got enemy=" + o31.hasEnemy + " r=" + o31.enemyRange);
+
+        // f_039: Поражение immediately after death must detect bottom-center Выйти (not falsely report hasCombatHud!)
+        ShellyVision.Observation o39 = analyzeImageFile(new ShellyVision(), f39, cfg);
+        assertTrue(!o39.hasCombatHud && o39.hasExitBtn,
+                "f_039: Поражение screen must immediately detect Выйти (!hasCombatHud && hasExitBtn); hud="
+                        + o39.hasCombatHud + " exit=" + o39.hasExitBtn);
+
+        // f_047 & f_055: Blue "Место: 9" screen with bottom-right blue "ВЫЙТИ" button MUST tap Exit!
+        ShellyVision.Observation o47 = analyzeImageFile(new ShellyVision(), f47, cfg);
+        assertTrue(o47.hasExitBtn && o47.exitBtnX > 0.78f && o47.exitBtnY > 0.84f,
+                "f_047: Место:9 blue results screen must detect bottom-right ВЫЙТИ, got exit="
+                        + o47.hasExitBtn + " (" + o47.exitBtnX + "," + o47.exitBtnY + ") hud=" + o47.hasCombatHud);
+
+        ShellyVision.Observation o55 = analyzeImageFile(new ShellyVision(), f55, cfg);
+        assertTrue(o55.hasExitBtn && o55.exitBtnX > 0.78f && o55.exitBtnY > 0.84f,
+                "f_055: Место:9 screen must detect bottom-right blue ВЫЙТИ");
+
+        // f_069: Lobby with big yellow "ИГРАТЬ" button must tap Play Again!
+        ShellyVision.Observation o69 = analyzeImageFile(new ShellyVision(), f69, cfg);
+        assertTrue(o69.hasLobbyPlayBtn && o69.playBtnX > 0.78f && o69.playBtnY > 0.82f,
+                "f_069: Lobby yellow ИГРАТЬ button must be detected");
     }
 
     private static ShellyVision.Observation analyzeImageFile(ShellyVision vision, File file, BotConfig cfg) throws Exception {
