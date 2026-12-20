@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v4.6 PylaAI ONNX + BOX/PIPE/DODGE SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v4.7 PylaAI ONNX + POWER CUBE/BOX ELEMENTS SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -638,7 +638,7 @@ public final class ShellySelfCheck {
             assertTrue(d16.moveY < 0.1f,
                     "PylaAI f_016 AFK A* must route UP out of wall pocket toward bush; move=(" + d16.moveX + "," + d16.moveY + ")");
 
-            // 3. t_005.jpg: Neural terrain must segment acid rivers as '~' water and bushes as '*'!
+            // 3. t_005.jpg: Neural terrain must segment acid rivers as '~' water, bushes as '*', and gamemodeElementsModel must detect Power Cube box!
             int[] px05 = loadScaledArgb(t05, 320, 144);
             PylaOnnxDetector.PylaResult r05 = pyla.inferSync(px05, 320, 144, 3000L);
             int waterCells = 0, bushCells = 0;
@@ -648,6 +648,25 @@ public final class ShellySelfCheck {
             }
             assertTrue(r05.hasPlayer && !r05.hasEnemy && waterCells >= 25 && bushCells >= 10,
                     "PylaAI t_005 must detect acid rivers (~) and bushes (*); water=" + waterCells + " bush=" + bushCells);
+            assertTrue(r05.hasElementsModel && r05.hasPowerBox,
+                    "PylaGamemodeElementsDetectorV1 must detect real 8500 Power Cube box on t_005! hasElem="
+                            + r05.hasElementsModel + " hasBox=" + r05.hasPowerBox);
+
+            // 4. Dropped green Power Cube pickup: Shelly walks straight to cube without wasting ammo!
+            ShellyVision.Observation cubeObs = new ShellyVision.Observation();
+            cubeObs.inMatch = true;
+            cubeObs.hasPowerCube = true;
+            cubeObs.cubeX = 0.68f;
+            cubeObs.cubeY = 0.50f;
+            cubeObs.cubeDx = 0.18f;
+            cubeObs.cubeDy = 0f;
+            cubeObs.cubeRange = 0.73f;
+            BotConfig pickCfg = new BotConfig();
+            pickCfg.botEnabled = true;
+            ShellyBrain.Decision dCube = new ShellyBrain().decide(cubeObs, pickCfg, 2.22f, 4000L);
+            assertTrue(dCube.moveX > 0.75f && !dCube.fireAttack,
+                    "Shelly must walk directly to pick up dropped green Power Cube without shooting it! moveX="
+                            + dCube.moveX + " fire=" + dCube.fireAttack);
         } finally {
             pyla.close();
         }

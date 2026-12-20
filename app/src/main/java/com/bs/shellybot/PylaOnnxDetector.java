@@ -32,6 +32,8 @@ public final class PylaOnnxDetector {
     private static final int TILE_H = 480;
     private static final float ENT_CONF_PLAYER = 0.42f;
     private static final float ENT_CONF_ENEMY = 0.42f;
+    private static final float ELEM_CONF_BOX = 0.42f;
+    private static final float ELEM_CONF_CUBE = 0.40f;
     private static final float PAD_VAL = 114f / 255f;
 
     public static final class PylaResult {
@@ -44,6 +46,17 @@ public final class PylaOnnxDetector {
         public float enemyX;
         public float enemyY;
         public float enemyConf;
+
+        public boolean hasElementsModel;
+        public boolean hasPowerBox;
+        public float boxX;
+        public float boxY;
+        public float boxConf;
+
+        public boolean hasPowerCube;
+        public float cubeX;
+        public float cubeY;
+        public float cubeConf;
 
         public boolean hasTileMap;
         public final char[] grid = new char[TextMapEngine.GW * TextMapEngine.GH];
@@ -61,6 +74,7 @@ public final class PylaOnnxDetector {
 
     private OrtEnvironment env;
     private OrtSession entitySession;
+    private OrtSession elemSession;
     private OrtSession tileSession;
 
     private volatile boolean ready = false;
@@ -107,9 +121,10 @@ public final class PylaOnnxDetector {
                     File dir = new File(appCtx.getFilesDir(), "pyla_models");
                     if (!dir.exists()) dir.mkdirs();
                     File entFile = extractAssetIfNeeded(appCtx, "models/mainInGameModel.onnx", new File(dir, "mainInGameModel.onnx"));
+                    File elemFile = extractAssetIfNeeded(appCtx, "models/gamemodeElementsModel.onnx", new File(dir, "gamemodeElementsModel.onnx"));
                     File tileFile = extractAssetIfNeeded(appCtx, "models/tileDetector.onnx", new File(dir, "tileDetector.onnx"));
                     statusText = "Ініціалізація PylaAI ONNX...";
-                    initFromFiles(entFile, tileFile);
+                    initFromFiles(entFile, tileFile, elemFile);
                 } catch (Throwable t) {
                     statusText = "PylaAI fallback: " + t.getClass().getSimpleName();
                     ready = false;
@@ -119,6 +134,11 @@ public final class PylaOnnxDetector {
     }
 
     public void initFromFiles(File entFile, File tileFile) throws Exception {
+        File autoElem = entFile != null ? new File(entFile.getParentFile(), "gamemodeElementsModel.onnx") : null;
+        initFromFiles(entFile, tileFile, (autoElem != null && autoElem.exists()) ? autoElem : null);
+    }
+
+    public void initFromFiles(File entFile, File tileFile, File elemFile) throws Exception {
         if (entFile == null || !entFile.exists() || tileFile == null || !tileFile.exists()) {
             throw new IllegalStateException("PylaAI ONNX models missing");
         }
@@ -129,9 +149,12 @@ public final class PylaOnnxDetector {
         opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
 
         entitySession = env.createSession(entFile.getAbsolutePath(), opts);
+        if (elemFile != null && elemFile.exists()) {
+            elemSession = env.createSession(elemFile.getAbsolutePath(), opts);
+        }
         tileSession = env.createSession(tileFile.getAbsolutePath(), opts);
         ready = true;
-        statusText = "PylaAI ONNX (" + threads + "T)";
+        statusText = "PylaAI ONNX (" + threads + "T" + (elemSession != null ? "+Куби" : "") + ")";
     }
 
     public void submitFrameAsync(int[] argb, final int w, final int h, final long nowMs) {
@@ -176,8 +199,10 @@ public final class PylaOnnxDetector {
             workerExec = null;
         }
         try { if (entitySession != null) entitySession.close(); } catch (Throwable ignored) {}
+        try { if (elemSession != null) elemSession.close(); } catch (Throwable ignored) {}
         try { if (tileSession != null) tileSession.close(); } catch (Throwable ignored) {}
         entitySession = null;
+        elemSession = null;
         tileSession = null;
     }
 
@@ -188,15 +213,24 @@ public final class PylaOnnxDetector {
         res.timestampMs = nowMs;
 
         // 1. Entity + Ground Keypoint Model (mainInGameModel.onnx: [1, 13, 5040])
+        //    + Gamemode Elements Model (gamemodeElementsModel.onnx: [1, 11, 5040], reuses exact same 640x384 eIn tensor!)
         float[] em = new float[5];
         letterboxArgb(argb, w, h, ENT_W, ENT_H, entInputBuf, em);
         OnnxTensor eIn = OnnxTensor.createTensor(env, FloatBuffer.wrap(entInputBuf), new long[]{1, 3, ENT_H, ENT_W});
         OrtSession.Result eOut = null;
+        OrtSession.Result gOut = null;
         try {
             eOut = entitySession.run(Collections.singletonMap("images", eIn));
             float[][] ch = ((float[][][]) eOut.get(0).getValue())[0]; // [13][anchors]
             decodeEntities(ch, em, res);
+
+            if (elemSession != null) {
+                gOut = elemSession.run(Collections.singletonMap("images", eIn));
+                float[][] gch = ((float[][][]) gOut.get(0).getValue())[0]; // [11][anchors]
+                decodeGamemodeElements(gch, em, res);
+            }
         } finally {
+            if (gOut != null) gOut.close();
             if (eOut != null) eOut.close();
             eIn.close();
         }
@@ -315,6 +349,84 @@ public final class PylaOnnxDetector {
                 res.enemyX = nx;
                 res.enemyY = ny;
                 res.enemyConf = d[4];
+            }
+        }
+    }
+
+    /**
+     * Decodes PylaGamemodeElementsDetectorV1.onnx output [11][5040]:
+     * cx, cy, w, h, 4 classes (0=ball, 1=power_cube, 2=box, 3=teammate_indicator), ground point (kx, ky, kv).
+     */
+    private static void decodeGamemodeElements(float[][] ch, float[] em, PylaResult res) {
+        res.hasElementsModel = true;
+        int anchors = ch[0].length;
+        List<float[]> dets = new ArrayList<>();
+        for (int i = 0; i < anchors; i++) {
+            float cubeSc = ch[5][i]; // class 1 = power_cube
+            float boxSc = ch[6][i];  // class 2 = box (Power Cube crate)
+            int cls;
+            float sc;
+            if (cubeSc >= boxSc) {
+                cls = 1;
+                sc = cubeSc;
+            } else {
+                cls = 2;
+                sc = boxSc;
+            }
+            float thresh = (cls == 1) ? ELEM_CONF_CUBE : ELEM_CONF_BOX;
+            if (sc >= thresh) {
+                float cx = ch[0][i];
+                float cy = ch[1][i];
+                float bw = ch[2][i];
+                float bh = ch[3][i];
+                float kx = ch[8][i];
+                float ky = ch[9][i];
+                float kv = ch[10][i];
+                dets.add(new float[]{cx - bw * 0.5f, cy - bh * 0.5f, cx + bw * 0.5f, cy + bh * 0.5f,
+                        sc, cls, kx, ky, kv});
+            }
+        }
+        if (dets.isEmpty()) return;
+
+        Collections.sort(dets, new Comparator<float[]>() {
+            @Override
+            public int compare(float[] a, float[] b) {
+                return Float.compare(b[4], a[4]);
+            }
+        });
+        List<float[]> kept = new ArrayList<>();
+        for (float[] d : dets) {
+            boolean dup = false;
+            for (float[] k : kept) {
+                if (Math.round(k[5]) == Math.round(d[5]) && iou(k, d) > 0.50f) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) kept.add(d);
+        }
+
+        float bestBoxR = 99f;
+        float bestCubeR = 99f;
+        for (float[] d : kept) {
+            int cls = Math.round(d[5]);
+            float fx = d[8] > 0.3f ? d[6] : 0.5f * (d[0] + d[2]);
+            float fy = d[8] > 0.3f ? d[7] : 0.5f * (d[1] + d[3]);
+            float nx = clamp((fx - em[1]) / em[3], 0.04f, 0.96f);
+            float ny = clamp((fy - em[2]) / em[4], 0.08f, 0.92f);
+            float r = ShellyVision.computeShellyRange(nx - res.playerX, ny - res.playerY);
+            if (cls == 2 && r < bestBoxR) {
+                bestBoxR = r;
+                res.hasPowerBox = true;
+                res.boxX = nx;
+                res.boxY = ny;
+                res.boxConf = d[4];
+            } else if (cls == 1 && r < bestCubeR) {
+                bestCubeR = r;
+                res.hasPowerCube = true;
+                res.cubeX = nx;
+                res.cubeY = ny;
+                res.cubeConf = d[4];
             }
         }
     }

@@ -58,6 +58,13 @@ public final class ShellyVision {
         public float boxDy;
         public float boxRange = 9.0f;
 
+        public boolean hasPowerCube;
+        public float cubeX;
+        public float cubeY;
+        public float cubeDx;
+        public float cubeDy;
+        public float cubeRange = 9.0f;
+
         public boolean hasThreat;
         public float threatX;
         public float threatY;
@@ -595,8 +602,31 @@ public final class ShellyVision {
             }
         }
 
-        // Recompute crate vector relative to exact neural player position
-        if (obs.hasPowerBox) {
+        // Trust PylaAI neural gamemode-elements detector for Showdown Power Cube crates & dropped green Power Cubes!
+        if (pyla.hasElementsModel) {
+            if (pyla.hasPowerBox) {
+                obs.hasPowerBox = true;
+                obs.boxX = pyla.boxX;
+                obs.boxY = pyla.boxY;
+                obs.boxDx = pyla.boxX - obs.selfX;
+                obs.boxDy = pyla.boxY - obs.selfY;
+                obs.boxRange = computeShellyRange(obs.boxDx, obs.boxDy);
+            } else {
+                obs.hasPowerBox = false;
+                obs.boxRange = 9.0f;
+            }
+            if (pyla.hasPowerCube) {
+                obs.hasPowerCube = true;
+                obs.cubeX = pyla.cubeX;
+                obs.cubeY = pyla.cubeY;
+                obs.cubeDx = pyla.cubeX - obs.selfX;
+                obs.cubeDy = pyla.cubeY - obs.selfY;
+                obs.cubeRange = computeShellyRange(obs.cubeDx, obs.cubeDy);
+            } else {
+                obs.hasPowerCube = false;
+                obs.cubeRange = 9.0f;
+            }
+        } else if (obs.hasPowerBox) {
             obs.boxDx = obs.boxX - obs.selfX;
             obs.boxDy = obs.boxY - obs.selfY;
             obs.boxRange = computeShellyRange(obs.boxDx, obs.boxDy);

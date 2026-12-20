@@ -236,6 +236,15 @@ public final class RadarOverlayView extends View {
             drawTag(canvas, "🌿 КУЩ " + bPct + "%", gx - 48f, Math.max(34f, gy - 20f), 0xFF64FFDA);
         }
 
+        if (o.hasPowerCube) {
+            float cx = o.cubeX * w;
+            float cy = o.cubeY * h;
+            canvas.drawCircle(cx, cy, 15f, pathPaint);
+            canvas.drawLine(sx, sy, cx, cy, pathPaint);
+            int cpct = Math.round(o.cubeRange * 100f);
+            drawTag(canvas, "🟢 КУБ " + cpct + "%", cx - 48f, Math.max(34f, cy - 20f), 0xFF69F0AE);
+        }
+
         if (o.hasPowerBox) {
             float bx = o.boxX * w;
             float by = o.boxY * h;
@@ -336,7 +345,8 @@ public final class RadarOverlayView extends View {
         } else {
             boxStr = "немає поруч";
         }
-        String line7 = "📦 БАНКА: " + boxStr;
+        String cubeStr = o.hasPowerCube ? (" | 🟢 КУБ: " + Math.round(o.cubeRange * 100f) + "%") : "";
+        String line7 = "📦 БАНКА: " + boxStr + cubeStr;
 
         int pathSteps = (o.scene != null) ? o.scene.lastPathLen : 0;
         String fireAct = "мовчить";

@@ -155,13 +155,18 @@ public final class ShellyBrain {
 
         boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= 1.05f;
         boolean allowBoxFarm = cfg.mode != BotConfig.Mode.AFK;
+        boolean pickupCubeNow = allowBoxFarm && obs.hasPowerCube && !obs.inPoisonGas
+                && obs.cubeRange <= 1.35f && (!obs.hasEnemy || obs.enemyRange > 0.62f);
+        if (pickupCubeNow) {
+            boxStickUntilMs = 0L; // crate broke and dropped a green cube -> grab it immediately!
+        }
         boolean boxClearLos = obs.scene == null || !obs.scene.calibrated || obs.scene.boxLos;
-        boolean boxVisibleClose = allowBoxFarm && !enemyInRadar && obs.hasPowerBox
+        boolean boxVisibleClose = allowBoxFarm && !pickupCubeNow && !enemyInRadar && obs.hasPowerBox
                 && !obs.inPoisonGas && obs.boxRange <= 0.56f && boxClearLos;
         if (boxVisibleClose) {
             boxStickUntilMs = nowMs + 650L;
         }
-        boolean boxStickySpam = allowBoxFarm && !enemyInRadar && !obs.inPoisonGas && nowMs < boxStickUntilMs;
+        boolean boxStickySpam = allowBoxFarm && !pickupCubeNow && !enemyInRadar && !obs.inPoisonGas && nowMs < boxStickUntilMs;
         boolean spammingCloseBox = boxVisibleClose || boxStickySpam;
 
         if (obs.inBush && (cfg.mode == BotConfig.Mode.AFK || cfg.mode == BotConfig.Mode.AMBUSH)) {
@@ -240,6 +245,10 @@ public final class ShellyBrain {
             my = tpx * dodgeSign + tpy * radialBias;
             d.longHoldMove = false;
             stateLabel = "Ухиляння!";
+        } else if (pickupCubeNow) {
+            stateLabel = applyPowerCubePickupMove(obs, aspect, d);
+            mx = d.moveX;
+            my = d.moveY;
         } else if (spammingCloseBox && (!obs.hasPowerBox || obs.boxRange <= 0.44f)) {
             mx = 0f;
             my = 0f;
@@ -553,6 +562,28 @@ public final class ShellyBrain {
         setCommittedMapRoam(obs, aspect, nowMs, out);
         out.longHoldMove = false;
         return "Пошук кущів (АФК)";
+    }
+
+    private String applyPowerCubePickupMove(ShellyVision.Observation obs, float aspect, Decision out) {
+        if (obs.scene != null && obs.scene.calibrated && obs.cubeRange > 0.35f) {
+            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 2,
+                    obs.scene.nxToGx(obs.cubeX), obs.scene.nyToGy(obs.cubeY), aspect);
+            if (ps.found) {
+                out.moveX = ps.dirX;
+                out.moveY = ps.dirY;
+                out.longHoldMove = false;
+                out.closeCombatMove = obs.cubeRange < 0.55f;
+                return "A* збір куба 🟢";
+            }
+        }
+        float cx = obs.cubeDx * aspect;
+        float cy = obs.cubeDy;
+        float len = Math.max(0.001f, (float) Math.hypot(cx, cy));
+        out.moveX = cx / len;
+        out.moveY = cy / len;
+        out.longHoldMove = obs.cubeRange > 0.65f;
+        out.closeCombatMove = obs.cubeRange < 0.48f;
+        return "Збираю куб 🟢";
     }
 
     private String applyPowerBoxFarmMove(ShellyVision.Observation obs, float aspect, Decision out) {
