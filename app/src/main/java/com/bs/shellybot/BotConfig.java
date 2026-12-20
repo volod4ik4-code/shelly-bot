@@ -8,11 +8,6 @@ public final class BotConfig {
     private static final BotConfig INSTANCE = new BotConfig();
 
     public enum Mode {
-        RUSH("⚡ Агресор (Танк-бастер)", "Активний пуш упритул, Гаджет + Гіперзаряд + ланцюг Ульти"),
-        BALANCED("⚖ Про-Баланс (Кайт 3 Прайм)", "Набиття першої Ульти з дистанції, контроль кутів і патронів"),
-        AMBUSH("🌿 Крокодил (Кущі й Засідка)", "Терпляча гра від кущів і стін, вибуховий вихід упритул"),
-        SURVIVAL("🛡 Виживання (Шоудаун)", "Макс. ухиляння, обхід води й газу, бій на самозахисті"),
-        AFK("😴 АФК (Кущі ШД)", "Шукає кущі й сидить у них майже постійно; виходить лише від яду чи ворога поруч"),
         PYLA_AI("🧠 PylaAI (Офіційний ШД)", "Порт PylaAI showdown_survivor: обхід газу й стін, бій по прострілу (ульта/гіпер/гаджет) + збір банок");
 
         public final String title;
@@ -24,7 +19,7 @@ public final class BotConfig {
         }
     }
 
-    public volatile Mode mode = Mode.BALANCED;
+    public volatile Mode mode = Mode.PYLA_AI;
     public volatile boolean botEnabled = false;
     public volatile boolean autoDetectMatch = false;
     public volatile boolean autoSuper = true;
@@ -127,9 +122,9 @@ public final class BotConfig {
     public void load(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         try {
-            mode = Mode.valueOf(sp.getString("mode", Mode.BALANCED.name()));
+            mode = Mode.valueOf(sp.getString("mode", Mode.PYLA_AI.name()));
         } catch (IllegalArgumentException ignored) {
-            mode = Mode.BALANCED;
+            mode = Mode.PYLA_AI;
         }
         autoDetectMatch = sp.getBoolean("autoDetectMatch", false);
         autoSuper = sp.getBoolean("autoSuper", true);

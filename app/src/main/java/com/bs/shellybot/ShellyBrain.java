@@ -57,7 +57,6 @@ public final class ShellyBrain {
     private float virtualAmmo = 3.0f;
     private long lastTickMs = 0L;
     private long lastFireMs = 0L;
-    private long lastFarPokeMs = 0L;
     private long lastGadgetMs = 0L;
     private long gadgetActiveUntilMs = 0L;
     private long lastHyperMs = 0L;
@@ -87,9 +86,6 @@ public final class ShellyBrain {
     private float prevSelfX = 0.50f;
     private float prevSelfY = 0.50f;
     private long boxStickUntilMs = 0L;
-    private long bushHoldUntilMs = 0L;
-    private long lastAfkNudgeMs = 0L;
-    private int afkNudgeSign = 1;
     private boolean lowHpHealHold = false;
 
     public Decision decide(ShellyVision.Observation obs, BotConfig cfg, float screenAspect, long nowMs) {
@@ -170,35 +166,25 @@ public final class ShellyBrain {
         }
 
         boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= OUTER_RADAR_RANGE + 0.05f;
-        boolean allowBoxFarm = cfg.mode != BotConfig.Mode.AFK;
         // Never dive past closer enemies or at low HP under fire to grab a distant Power Cube!
         boolean safeForCube = !obs.hasEnemy
                 || (obs.enemyRange > 0.95f && obs.cubeRange < obs.enemyRange - 0.15f)
                 || (obs.cubeRange <= 0.45f && obs.enemyRange > 0.65f && obs.selfHp >= 0.55f);
-        boolean pickupCubeNow = allowBoxFarm && obs.hasPowerCube && !obs.inPoisonGas
+        boolean pickupCubeNow = obs.hasPowerCube && !obs.inPoisonGas
                 && obs.cubeRange <= 2.50f && safeForCube;
         if (pickupCubeNow) {
             boxStickUntilMs = 0L; // crate broke and dropped a green cube -> grab it immediately!
         }
         boolean boxClearLos = obs.scene == null || !obs.scene.calibrated || obs.scene.boxLos;
-        boolean boxVisibleClose = allowBoxFarm && !pickupCubeNow && !enemyInRadar && obs.hasPowerBox
+        boolean boxVisibleClose = !pickupCubeNow && !enemyInRadar && obs.hasPowerBox
                 && !obs.inPoisonGas && obs.boxRange <= 0.56f && boxClearLos;
         if (boxVisibleClose) {
             boxStickUntilMs = nowMs + 650L;
         }
-        boolean boxStickySpam = allowBoxFarm && !pickupCubeNow && !enemyInRadar && !obs.inPoisonGas && nowMs < boxStickUntilMs;
+        boolean boxStickySpam = !pickupCubeNow && !enemyInRadar && !obs.inPoisonGas && nowMs < boxStickUntilMs;
         boolean spammingCloseBox = boxVisibleClose || boxStickySpam;
 
-        if (obs.inBush && (cfg.mode == BotConfig.Mode.AFK || cfg.mode == BotConfig.Mode.AMBUSH)) {
-            bushHoldUntilMs = nowMs + 1400L;
-            unstuckUntilMs = 0L;
-        }
-        boolean sittingInBush = (cfg.mode == BotConfig.Mode.AFK || cfg.mode == BotConfig.Mode.AMBUSH)
-                && (obs.inBush || nowMs < bushHoldUntilMs)
-                && !obs.inPoisonGas
-                && (!obs.hasEnemy || obs.enemyRange > 0.62f);
-
-        if (commandedMoveLastTick && !spammingCloseBox && !sittingInBush) {
+        if (commandedMoveLastTick && !spammingCloseBox) {
             boolean actuallyMoved = obs.cameraMoved || selfShift >= 0.014f || obs.arenaMotion >= 9.0f;
             if (!actuallyMoved) {
                 stuckTicks++;
@@ -262,7 +248,7 @@ public final class ShellyBrain {
             }
             d.longHoldMove = true;
             stateLabel = "🏃 Відхід (<30% ХП, не стріляю)";
-        } else if (obs.hasThreat && !spammingCloseBox && !sittingInBush) {
+        } else if (obs.hasThreat && !spammingCloseBox) {
             float tpx = obs.threatDx * aspect;
             float tpy = obs.threatDy;
             if (nowMs > dodgeLockUntilMs) {
@@ -288,33 +274,13 @@ public final class ShellyBrain {
             my = 0f;
             d.longHoldMove = false;
             stateLabel = "💥 СПАМ БАНКИ!";
-        } else if (allowBoxFarm && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas
+        } else if (!enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas
                 && (obs.boxRange <= 1.45f || (boxClearLos && obs.boxRange <= 2.20f))) {
             stateLabel = applyPowerBoxFarmMove(obs, aspect, d);
             mx = d.moveX;
             my = d.moveY;
         } else {
-            switch (cfg.mode) {
-                case RUSH:
-                    stateLabel = computeRushMove(obs, cfg, aspect, hyperActive, nowMs, d);
-                    break;
-                case AMBUSH:
-                    stateLabel = computeAmbushMove(obs, cfg, aspect, hyperActive, nowMs, d);
-                    break;
-                case SURVIVAL:
-                    stateLabel = computeSurvivalMove(obs, cfg, aspect, nowMs, d);
-                    break;
-                case AFK:
-                    stateLabel = computeAfkBushMove(obs, cfg, aspect, hyperActive, nowMs, d);
-                    break;
-                case PYLA_AI:
-                    stateLabel = computePylaAiMove(obs, aspect, nowMs, d);
-                    break;
-                case BALANCED:
-                default:
-                    stateLabel = computeBalancedMove(obs, cfg, aspect, hyperActive, gadgetActive, nowMs, d);
-                    break;
-            }
+            stateLabel = computePylaAiMove(obs, aspect, nowMs, d);
             mx = d.moveX;
             my = d.moveY;
         }
@@ -322,7 +288,7 @@ public final class ShellyBrain {
         // 1. Impassable blue water & green acid river shoreline sliding (skip when A* already routed around '~' on the text map!)
         boolean aStarGuided = obs.scene != null && obs.scene.calibrated && obs.scene.lastPathLen > 0;
         double watMag = Math.hypot(obs.waterPushX, obs.waterPushY);
-        if (!spammingCloseBox && !sittingInBush && !aStarGuided && !obs.inPoisonGas && watMag > 0.06f) {
+        if (!spammingCloseBox && !aStarGuided && !obs.inPoisonGas && watMag > 0.06f) {
             float wx = obs.waterPushX * aspect;
             float wy = obs.waterPushY;
             float wLen = Math.max(0.001f, (float) Math.hypot(wx, wy));
@@ -352,7 +318,7 @@ public final class ShellyBrain {
 
         // 2. Poison gas escape: route via A* around walls/acid-canals to the safest open cell instead of ramming into a wall!
         double hazMag = Math.hypot(obs.hazardPushX, obs.hazardPushY);
-        if (obs.inPoisonGas || hazMag > (sittingInBush ? 0.58f : 0.45f)) {
+        if (obs.inPoisonGas || hazMag > 0.45f) {
             boolean routedGas = false;
             if (obs.scene != null && obs.scene.calibrated) {
                 TextMapEngine.PathStep gasPs = findGasEscapePath(obs, aspect);
@@ -370,14 +336,14 @@ public final class ShellyBrain {
             }
             d.afkMicroNudge = false;
             stateLabel = routedGas ? "A* вихід із газу!" : "Вихід із газу!";
-        } else if (!spammingCloseBox && !sittingInBush && !aStarGuided && hazMag > 0.08f) {
+        } else if (!spammingCloseBox && !aStarGuided && hazMag > 0.08f) {
             mx = mx * 0.65f + (obs.hazardPushX * aspect) * 0.95f;
             my = my * 0.65f + obs.hazardPushY * 0.95f;
             if (!obs.hasEnemy && !obs.hasPowerBox) stateLabel = "Обхід газу";
         }
 
-        // 3. Locked wall/water unstuck heading (breaks out of corners & walls even during gas escape; never drags AFK/Ambush out of a bush!)
-        if (nowMs < unstuckUntilMs && !spammingCloseBox && !sittingInBush) {
+        // 3. Locked wall/water unstuck heading (breaks out of corners & walls even during gas escape)
+        if (nowMs < unstuckUntilMs && !spammingCloseBox) {
             mx = unstuckHeadingX;
             my = unstuckHeadingY;
             d.longHoldMove = false;
@@ -399,11 +365,7 @@ public final class ShellyBrain {
 
         d.closeCombatMove = d.closeCombatMove || (!criticalLowHp && obs.hasEnemy && obs.enemyRange <= 0.55f);
         if (!criticalLowHp) {
-            if (cfg.mode == BotConfig.Mode.PYLA_AI) {
-                evaluatePylaAiFire(obs, cfg, aspect, spammingCloseBox, nowMs, d);
-            } else {
-                evaluateShellyDamageCurveFire(obs, cfg, aspect, hyperActive, gadgetActive, spammingCloseBox, nowMs, d);
-            }
+            evaluatePylaAiFire(obs, cfg, aspect, spammingCloseBox, nowMs, d);
         }
 
         if (d.tapHyper) {
@@ -426,212 +388,6 @@ public final class ShellyBrain {
         }
         d.status = stateLabel;
         return d;
-    }
-
-    private String computeRushMove(ShellyVision.Observation obs, BotConfig cfg, float aspect,
-                                   boolean hyperActive, long nowMs, Decision out) {
-        if (obs.hasEnemy) {
-            if (obs.selfHp < 0.20f && !obs.superReady && !hyperActive && obs.ammoCount == 0) {
-                setRetreatVector(obs, aspect, out);
-                out.longHoldMove = true;
-                return "Відступ (0 патр.)";
-            }
-            float ex = obs.enemyDx * aspect;
-            float ey = obs.enemyDy;
-            float len = Math.max(0.001f, (float) Math.hypot(ex, ey));
-            ex /= len;
-            ey /= len;
-
-            // Drive all the way into <=0.28 point-blank ring; route via A* around walls/water when >0.36 or blocked!
-            if (obs.enemyRange > 0.28f) {
-                if (obs.scene != null && obs.scene.calibrated && (!obs.scene.enemyLos || obs.enemyRange > 0.42f)) {
-                    TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 2,
-                            obs.scene.nxToGx(obs.enemyX), obs.scene.nyToGy(obs.enemyY), aspect);
-                    if (ps.found) {
-                        out.moveX = ps.dirX;
-                        out.moveY = ps.dirY;
-                        out.longHoldMove = false;
-                        return obs.superReady ? "A* врив під Ульту!" : "A* обхід до цілі";
-                    }
-                }
-                float weave = (cfg.highDodge && !hyperActive && obs.enemyRange > 0.45f ? 0.34f : 0.16f) * strafeSign;
-                out.moveX = ex - ey * weave;
-                out.moveY = ey + ex * weave;
-                out.longHoldMove = obs.enemyRange > 0.60f;
-                return obs.superReady ? "Врив під Ульту!" : "Зближення під 3400!";
-            } else {
-                // Tight point-blank orbit hugging enemy hitbox
-                out.moveX = ex * 0.30f - ey * strafeSign;
-                out.moveY = ey * 0.30f + ex * strafeSign;
-                out.longHoldMove = false;
-                return "Упритул (Макс. урон)!";
-            }
-        }
-        setCommittedMapRoam(obs, aspect, nowMs, out);
-        return "Пуш по карті";
-    }
-
-    private String computeBalancedMove(ShellyVision.Observation obs, BotConfig cfg, float aspect,
-                                       boolean hyperActive, boolean gadgetActive, long nowMs, Decision out) {
-        if (obs.hasEnemy) {
-            int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
-            boolean lowHp = obs.selfHp < 0.34f && !obs.superReady;
-            boolean emptyMag = liveAmmo == 0 && !obs.superReady;
-
-            if (lowHp || emptyMag) {
-                setRetreatVector(obs, aspect, out);
-                out.longHoldMove = true;
-                return lowHp ? "Відхід на хіл" : "Перезарядка";
-            }
-
-            // Shelly deals 5x more damage close up (3400 vs 680) and 6480 with Super!
-            // Never back away when armed — weave INWARD into the <=0.34 kill-zone (unless Clay Pigeons sniper active at >0.85)
-            if (hyperActive || obs.superReady || obs.enemyRange <= 0.88f || (!gadgetActive && liveAmmo >= 2)) {
-                return computeRushMove(obs, cfg, aspect, hyperActive, nowMs, out);
-            }
-
-            // Far distance (>0.88): diagonal approach to dodge sniper shots while closing gap
-            float ex = obs.enemyDx * aspect;
-            float ey = obs.enemyDy;
-            float len = Math.max(0.001f, (float) Math.hypot(ex, ey));
-            ex /= len;
-            ey /= len;
-            float px = -ey * strafeSign;
-            float py = ex * strafeSign;
-
-            out.moveX = ex * 0.80f + px * 0.60f;
-            out.moveY = ey * 0.80f + py * 0.60f;
-            out.longHoldMove = true;
-            return "Зближення зигзагом";
-        }
-        if (obs.selfHp < 0.65f && obs.hasBush && !obs.inBush) {
-            return applyBushSeekMove(obs, aspect, out, "У кущі на хіл");
-        }
-        setCommittedMapRoam(obs, aspect, nowMs, out);
-        return "Контроль карти";
-    }
-
-    private String computeAmbushMove(ShellyVision.Observation obs, BotConfig cfg, float aspect,
-                                     boolean hyperActive, long nowMs, Decision out) {
-        // Wait in bush until enemy steps close enough (<=0.50) to close into 3400/6480 kill-zone immediately!
-        float ambushTrigger = (obs.superReady || hyperActive) ? 0.55f : 0.48f;
-        if (obs.hasEnemy && obs.enemyRange <= ambushTrigger && (obs.selfHp > 0.25f || obs.superReady)) {
-            return computeRushMove(obs, cfg, aspect, hyperActive, nowMs, out);
-        }
-        if (obs.hasEnemy && obs.selfHp < 0.36f && !obs.inBush) {
-            setRetreatVector(obs, aspect, out);
-            out.longHoldMove = true;
-            return "Відхід у кущі";
-        }
-        if (obs.inBush) {
-            bushHoldUntilMs = nowMs + 1200L;
-        }
-        if (obs.inBush || nowMs < bushHoldUntilMs) {
-            out.moveX = 0f;
-            out.moveY = 0f;
-            out.longHoldMove = false;
-            return "Засідка (чекаю впритул)";
-        }
-        if (obs.hasBush) {
-            return applyBushSeekMove(obs, aspect, out, "Перехід у кущі");
-        }
-        return computeBalancedMove(obs, cfg, aspect, hyperActive, false, nowMs, out);
-    }
-
-    private String computeAfkBushMove(ShellyVision.Observation obs, BotConfig cfg, float aspect,
-                                      boolean hyperActive, long nowMs, Decision out) {
-        // Exception 1: Enemy approaches close!
-        if (obs.hasEnemy) {
-            if (obs.enemyRange <= 0.45f || (obs.superReady && obs.enemyRange <= 0.56f)) {
-                return computeRushMove(obs, cfg, aspect, hyperActive, nowMs, out);
-            }
-            if (obs.enemyRange <= 0.78f) {
-                // Enemy walking toward our bush or spotted nearby: slip away toward safer cover/center
-                if (!obs.inBush || obs.enemyRange <= 0.62f) {
-                    setRetreatVector(obs, aspect, out);
-                    out.longHoldMove = true;
-                    return "АФК: ворог поруч!";
-                }
-            }
-        }
-        // Main AFK rule: sit quietly inside bush (with 1400ms hold hysteresis + tiny 75ms anti-AFK-kick micro-nudge)
-        if (obs.inBush || nowMs < bushHoldUntilMs) {
-            if (lastAfkNudgeMs == 0L) {
-                lastAfkNudgeMs = nowMs;
-            }
-            if ((nowMs - lastAfkNudgeMs) >= 11000L) {
-                lastAfkNudgeMs = nowMs;
-                afkNudgeSign = -afkNudgeSign;
-                out.moveX = (float) afkNudgeSign;
-                out.moveY = 0f;
-                out.longHoldMove = false;
-                out.afkMicroNudge = true;
-                return "😴 АФК (анти-кік)";
-            }
-            out.moveX = 0f;
-            out.moveY = 0f;
-            out.longHoldMove = false;
-            return "😴 АФК у кущах";
-        }
-        lastAfkNudgeMs = nowMs;
-        // Prefer A* pathfinding on the ASCII text map to reach an actually reachable '*' bush around walls/water!
-        if (obs.scene != null && obs.scene.calibrated) {
-            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 1, 0, 0, aspect);
-            if (ps.found) {
-                out.moveX = ps.dirX;
-                out.moveY = ps.dirY;
-                out.longHoldMove = false;
-                out.closeCombatMove = ps.steps <= 4;
-                return "A* у кущ (АФК)";
-            }
-        }
-        if (obs.hasBush) {
-            out.moveX = obs.bushDx * aspect;
-            out.moveY = obs.bushDy;
-            // Short controlled steps into bush so Shelly never overshoots out the far side!
-            out.longHoldMove = false;
-            out.closeCombatMove = obs.bushRange < 0.50f;
-            return "Шукаю кущі (АФК)";
-        }
-        // If no bush visible, route via A* through open corridors toward map center (never hug border walls!)
-        if (obs.scene != null && obs.scene.calibrated) {
-            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 3, TextMapEngine.GW / 2, TextMapEngine.GH / 2, aspect);
-            if (ps.found) {
-                out.moveX = ps.dirX;
-                out.moveY = ps.dirY;
-                out.longHoldMove = false;
-                return "A* до центру (АФК)";
-            }
-        }
-        float offX = 0.50f - obs.selfX;
-        float offY = 0.50f - obs.selfY;
-        if (Math.abs(offX) > 0.045f || Math.abs(offY) > 0.045f) {
-            out.moveX = offX * aspect;
-            out.moveY = offY;
-            out.longHoldMove = false;
-            return "До центру (АФК)";
-        }
-        setCommittedMapRoam(obs, aspect, nowMs, out);
-        out.longHoldMove = false;
-        return "Пошук кущів (АФК)";
-    }
-
-    private String applyBushSeekMove(ShellyVision.Observation obs, float aspect, Decision out, String fallbackLabel) {
-        if (obs.scene != null && obs.scene.calibrated) {
-            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 1, 0, 0, aspect);
-            if (ps.found) {
-                out.moveX = ps.dirX;
-                out.moveY = ps.dirY;
-                out.longHoldMove = false;
-                out.closeCombatMove = ps.steps <= 4;
-                return "A* у кущі (" + ps.steps + ")";
-            }
-        }
-        out.moveX = obs.bushDx * aspect;
-        out.moveY = obs.bushDy;
-        out.longHoldMove = false;
-        out.closeCombatMove = obs.bushRange < 0.50f;
-        return fallbackLabel;
     }
 
     private String applyPowerCubePickupMove(ShellyVision.Observation obs, float aspect, Decision out) {
@@ -897,210 +653,6 @@ public final class ShellyBrain {
         }
     }
 
-    private String computeSurvivalMove(ShellyVision.Observation obs, BotConfig cfg, float aspect,
-                                       long nowMs, Decision out) {
-        if (obs.hasEnemy) {
-            // If an enemy is close (<=0.58) and Shelly is ready, stand & burst instead of backing into a wall/gas!
-            if (obs.enemyRange <= 0.58f && (obs.superReady || (obs.selfHp > 0.55f && obs.ammoCount >= 2))) {
-                return computeRushMove(obs, cfg, aspect, false, nowMs, out);
-            }
-            if (obs.enemyRange <= KILL_ZONE_RANGE && (obs.superReady || obs.selfHp > 0.50f)) {
-                return computeRushMove(obs, cfg, aspect, false, nowMs, out);
-            }
-            float ex = obs.enemyDx * aspect;
-            float ey = obs.enemyDy;
-            float len = Math.max(0.001f, (float) Math.hypot(ex, ey));
-            ex /= len;
-            ey /= len;
-            if (obs.selfHp < 0.55f || obs.enemyRange < 0.92f) {
-                float weave = (cfg.highDodge ? 0.55f : 0.35f) * strafeSign;
-                out.moveX = -ex - ey * weave;
-                out.moveY = -ey + ex * weave;
-                out.longHoldMove = true;
-                return "Тримаю дистанцію";
-            }
-            out.moveX = -ey * strafeSign;
-            out.moveY = ex * strafeSign;
-            out.longHoldMove = true;
-            return "Обхід ворога";
-        }
-        if (obs.hasBush && !obs.inBush) {
-            return applyBushSeekMove(obs, aspect, out, "Схованка в кущі");
-        }
-        if (obs.inBush) {
-            out.moveX = 0f;
-            out.moveY = 0f;
-            return "Кущі (Шоудаун)";
-        }
-        setCommittedMapRoam(obs, aspect, nowMs, out);
-        return "Виживання";
-    }
-
-    private void evaluateShellyDamageCurveFire(ShellyVision.Observation obs, BotConfig cfg, float aspect,
-                                               boolean hyperActive, boolean gadgetActive,
-                                               boolean spammingCloseBox, long nowMs, Decision d) {
-        // Low-HP passive healing discipline (<50% HP -> hold fire in outer 2nd ring >45% until HP recovers to >=75%!)
-        // Critical low-HP (<30% HP): complete ceasefire + retreat away from all enemies so passive regen kicks in!
-        boolean criticalLowHp = obs.selfHp < 0.30f;
-        if (obs.selfHp < 0.50f) {
-            lowHpHealHold = true;
-        } else if (obs.selfHp >= 0.75f) {
-            lowHpHealHold = false;
-        }
-
-        boolean enemyInRadar = obs.hasEnemy && obs.enemyRange <= OUTER_RADAR_RANGE + 0.05f;
-        if (spammingCloseBox) {
-            // Almost point-blank to Power Cube box with ZERO enemies in radar -> NONSTOP ATTACK SPAM!
-            d.autoTapAim = true;
-            d.fireAttack = true;
-            d.spamAttack = true;
-            virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
-            lastFireMs = nowMs;
-            return;
-        }
-        if (cfg.mode != BotConfig.Mode.AFK && !enemyInRadar && obs.hasPowerBox && !obs.inPoisonGas) {
-            // Approaching box (0.56..0.72) with 2+ shells and clear LOS -> start firing while closing in
-            boolean boxClearLos = obs.scene == null || !obs.scene.calibrated || obs.scene.boxLos;
-            int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
-            if (boxClearLos && obs.boxRange <= 0.72f && liveAmmo >= 2 && (nowMs - lastFireMs) >= 300L) {
-                float bdx = obs.boxDx * aspect;
-                float bdy = obs.boxDy;
-                float mag = (float) Math.hypot(bdx, bdy);
-                d.aimDx = mag > 0.001f ? (bdx / mag) : 1f;
-                d.aimDy = mag > 0.001f ? (bdy / mag) : 0f;
-                d.autoTapAim = true;
-                d.fireAttack = true;
-                virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
-                lastFireMs = nowMs;
-                return;
-            }
-            if (!obs.hasEnemy) {
-                return;
-            }
-        }
-        if (!obs.hasEnemy) {
-            return;
-        }
-        // Never shoot, super, hyper, or gadget at enemies outside the outer radar ring (<=0.70)!
-        if (obs.enemyRange > OUTER_RADAR_RANGE) {
-            return;
-        }
-        // so passive HP regeneration kicks in! Still defend point-blank inside the smallest ring (<=45%).
-        if (lowHpHealHold && obs.enemyRange > KILL_ZONE_RANGE) {
-            return;
-        }
-        // In AMBUSH or AFK mode, never blow cover by firing at distant enemies!
-        if (cfg.mode == BotConfig.Mode.AFK && obs.enemyRange > 0.48f) {
-            return;
-        }
-        if (cfg.mode == BotConfig.Mode.AMBUSH && obs.inBush && obs.enemyRange > 0.52f) {
-            return;
-        }
-
-        float leadDx = (obs.enemyDx + obs.enemyVelX * 1.5f) * aspect;
-        float leadDy = (obs.enemyDy + obs.enemyVelY * 1.5f);
-        float aimMag = (float) Math.hypot(leadDx, leadDy);
-        if (aimMag > 0.001f) {
-            d.aimDx = leadDx / aimMag;
-            d.aimDy = leadDy / aimMag;
-        } else {
-            d.aimDx = 1f;
-            d.aimDy = 0f;
-        }
-        d.autoTapAim = !cfg.aimSwipe || obs.enemyRange <= 0.52f;
-
-        boolean wallBlockingShot = obs.scene != null && obs.scene.calibrated && !obs.scene.enemyLos;
-
-        // 1. Purple Hypercharge: press FIRST, ONLY when Super is also ready AND enemy is inside small radius (<=45% KILL_ZONE_RANGE)!
-        if (cfg.autoHyper && obs.hyperReady && obs.superReady
-                && obs.enemyRange <= KILL_ZONE_RANGE && (nowMs - lastHyperMs) > 4500L) {
-            d.tapHyper = true;
-            lastHyperMs = nowMs;
-            lastFireMs = nowMs;
-            hyperActiveUntilMs = nowMs + 5000L;
-            return;
-        }
-
-        // 2. Green Gadget: only pop inside outer radar (<=0.70) when line-of-sight is NOT blocked by a wall!
-        if (cfg.autoGadget && !wallBlockingShot && obs.gadgetReady && (nowMs - lastGadgetMs) > 6500L
-                && obs.enemyRange >= 0.55f && obs.enemyRange <= OUTER_RADAR_RANGE) {
-            d.tapGadget = true;
-            lastGadgetMs = nowMs;
-            gadgetActiveUntilMs = nowMs + 5000L;
-            return;
-        }
-
-        // Rapid-fire (190ms) inside point-blank 3400/6480 kill-zone; agile pace (320ms) outside
-        long minFireCd = obs.enemyRange <= KILL_ZONE_RANGE ? 190L : 320L;
-        if ((nowMs - lastFireMs) < minFireCd) {
-            return;
-        }
-
-        // 3. SUPER SHELL (6480 dmg at point-blank + breaks walls): never dump normal Super before ready Hypercharge activates!
-        boolean holdSuperForHyper = cfg.autoHyper && obs.hyperReady && (nowMs - lastHyperMs) > 4500L;
-        float superMaxRange = hyperActive ? 0.56f : (obs.selfHp < 0.28f ? 0.65f : KILL_ZONE_RANGE);
-        if (cfg.autoSuper && obs.superReady && !holdSuperForHyper && obs.enemyRange <= superMaxRange
-                && (!wallBlockingShot || obs.enemyRange <= KILL_ZONE_RANGE)) {
-            d.fireSuper = true;
-            lastFireMs = nowMs;
-            return;
-        }
-
-        // 4. BUCKSHOT DAMAGE-FALLOFF DISCIPLINE:
-        // Never waste normal shells shooting into a '#' wall at ANY distance (even point-blank across a 1-tile wall!)
-        if (wallBlockingShot) {
-            return;
-        }
-
-        // Case A: Point-blank kill zone (<=0.45 -> 3400 dmg per shot!): ALWAYS UNLOAD UNCONDITIONALLY (never block on ammo misread!)
-        if (obs.enemyRange <= KILL_ZONE_RANGE) {
-            d.fireAttack = true;
-            d.autoTapAim = true;
-            virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
-            lastFireMs = nowMs;
-            return;
-        }
-
-        int liveAmmo = Math.max(obs.ammoCount, (int) Math.floor(virtualAmmo));
-        if (liveAmmo <= 0) {
-            return;
-        }
-
-        // Case B: Clay Pigeons Gadget active -> narrow beam inside radar (<=1.00)!
-        if (gadgetActive && obs.enemyRange <= 1.00f) {
-            d.fireAttack = true;
-            virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
-            lastFireMs = nowMs;
-            return;
-        }
-
-        // If Super is charged and enemy is still >0.55 away, hold shells briefly while closing into 6480 range
-        if (cfg.autoSuper && obs.superReady && obs.enemyRange > 0.55f && cfg.mode != BotConfig.Mode.SURVIVAL) {
-            return;
-        }
-
-        // Case C: Mid range (0.45..0.72 -> ~2040 dmg): fire whenever we have 2+ shells
-        if (obs.enemyRange <= MID_DAMAGE_RANGE) {
-            if (liveAmmo >= 2) {
-                d.fireAttack = true;
-                virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
-                lastFireMs = nowMs;
-            }
-            return;
-        }
-
-        // Case D: Far range (0.70..0.98 -> only 680-720 tickle dmg!):
-        // RUSH never wastes ammo at 680 dmg. Other modes chip ONLY 1 shell when magazine is full (3/3) & Super not ready!
-        if (obs.enemyRange <= 0.98f && cfg.mode != BotConfig.Mode.RUSH && !obs.superReady) {
-            if (liveAmmo >= 3 && (nowMs - lastFarPokeMs) > 1450L) {
-                d.fireAttack = true;
-                virtualAmmo = Math.max(0f, virtualAmmo - 1.0f);
-                lastFireMs = nowMs;
-                lastFarPokeMs = nowMs;
-            }
-        }
-    }
-
     private void setRetreatVector(ShellyVision.Observation obs, float aspect, Decision out) {
         float ex = obs.enemyDx * aspect;
         float ey = obs.enemyDy;
@@ -1228,7 +780,7 @@ public final class ShellyBrain {
         d.superX = cfg.superX;
         d.superY = cfg.superY;
 
-        if (cfg.autoSuper && (nowMs - lastBlindSuperMs) > 5200L && cfg.mode != BotConfig.Mode.SURVIVAL) {
+        if (cfg.autoSuper && (nowMs - lastBlindSuperMs) > 5200L) {
             d.fireSuper = true;
             lastBlindSuperMs = nowMs;
             lastFireMs = nowMs;

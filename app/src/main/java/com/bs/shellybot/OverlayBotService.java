@@ -70,7 +70,6 @@ public class OverlayBotService extends Service {
     private TextView menuToggleBtn;
     private TextView menuRecordBtn;
     private TextView modeHintTv;
-    private final TextView[] modeButtons = new TextView[BotConfig.Mode.values().length];
     private final int[] overlayLoc = new int[2];
     private boolean menuExpanded = false;
 
@@ -867,39 +866,16 @@ public class OverlayBotService extends Service {
         body.addView(menuToggleBtn, toggleLp);
 
         TextView modeLabel = new TextView(this);
-        modeLabel.setText("Стиль гри на Шеллі:");
-        modeLabel.setTextColor(0xFFB39DDB);
+        modeLabel.setText("🧠 " + BotConfig.Mode.PYLA_AI.title);
+        modeLabel.setTextColor(0xFFFFD54F);
         modeLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         modeLabel.setTypeface(Typeface.DEFAULT_BOLD);
         body.addView(modeLabel);
 
-        final BotConfig.Mode[] modes = BotConfig.Mode.values();
-        for (int i = 0; i < modes.length; i++) {
-            final BotConfig.Mode m = modes[i];
-            TextView mb = new TextView(this);
-            mb.setText(m.title);
-            mb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            mb.setTypeface(Typeface.DEFAULT_BOLD);
-            mb.setPadding(dp(10), dp(6), dp(10), dp(6));
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            mlp.topMargin = dp(4);
-            mb.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    cfg.mode = m;
-                    cfg.save(OverlayBotService.this);
-                    refreshUiLabels();
-                }
-            });
-            modeButtons[i] = mb;
-            body.addView(mb, mlp);
-        }
-
         modeHintTv = new TextView(this);
         modeHintTv.setTextColor(0xFFCFD8DC);
         modeHintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        modeHintTv.setPadding(dp(2), dp(5), dp(2), dp(6));
+        modeHintTv.setPadding(dp(2), dp(3), dp(2), dp(6));
         body.addView(modeHintTv);
 
         body.addView(makeSwitch("🟢 Авто-Гаджет Шеллі", cfg.autoGadget,
@@ -1199,18 +1175,7 @@ public class OverlayBotService extends Service {
                     dp(1), dp(10)));
         }
         if (modeHintTv != null) {
-            modeHintTv.setText("Тактика: " + cfg.mode.hint);
-        }
-        BotConfig.Mode[] modes = BotConfig.Mode.values();
-        for (int i = 0; i < modes.length; i++) {
-            TextView mb = modeButtons[i];
-            if (mb == null) continue;
-            boolean sel = cfg.mode == modes[i];
-            mb.setTextColor(sel ? 0xFF1A162B : 0xFFEDE7F6);
-            mb.setBackground(roundRect(
-                    sel ? 0xFFFFD54F : 0xFF26203B,
-                    sel ? 0xFFFFF59D : 0xFF512DA8,
-                    dp(1), dp(8)));
+            modeHintTv.setText(cfg.mode.hint);
         }
     }
 
