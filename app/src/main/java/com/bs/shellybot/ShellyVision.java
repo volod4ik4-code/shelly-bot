@@ -59,6 +59,8 @@ public final class ShellyVision {
         public float boxRange = 9.0f;
 
         public boolean hasThreat;
+        public float threatX;
+        public float threatY;
         public float threatDx;
         public float threatDy;
 
@@ -83,10 +85,15 @@ public final class ShellyVision {
 
     private final TextMapEngine textMapEngine = new TextMapEngine();
     private final int[] prevProj = new int[GRID_W * GRID_H];
+    private final int[] currProj = new int[GRID_W * GRID_H];
+    private final boolean[] projHot = new boolean[GRID_W * GRID_H];
     private final int[] prevLuma = new int[GRID_W * GRID_H];
     private final int[] currLuma = new int[GRID_W * GRID_H];
     private final boolean[] bushGrid = new boolean[GRID_W * GRID_H];
     private boolean hasPrevFrame = false;
+    private int lastCamDx = 0;
+    private int lastCamDy = 0;
+    private int recentEnemyTicks = 0;
 
     private float trackedSelfX = 0.50f;
     private float trackedSelfY = 0.50f;
@@ -244,10 +251,11 @@ public final class ShellyVision {
 
         float motionAccum = 0f;
         int motionSamples = 0;
-        float bestThreatDist = 9f;
         int nearBushHits = 0;
         int nearGasHits = 0;
         java.util.Arrays.fill(bushGrid, false);
+        java.util.Arrays.fill(currProj, 0);
+        java.util.Arrays.fill(projHot, false);
 
         for (int gy = 0; gy < GRID_H; gy++) {
             int py = Math.min(height - 1, gy * stepY + stepY / 2);
@@ -283,7 +291,7 @@ public final class ShellyVision {
                         || isInsideOverlay(nx, ny, cfg);
 
                 if (inHud) {
-                    prevProj[idx] = 0;
+                    currProj[idx] = 0;
                     continue;
                 }
 
@@ -292,8 +300,7 @@ public final class ShellyVision {
                 float range = computeShellyRange(dx, dy);
 
                 // Showdown pastel mint-green toxic poison gas ANYWHERE in arena (measured RGB ~(155, 244, 136))
-                boolean isAcidRiver = (g > 206 && r < 90 && b > 30 && b < 118 && (g - r) > 115 && (g - b) > 85)
-                        || (g > 188 && r < 42 && b > 35 && b < 105 && (g - r) > 150 && (g - b) > 90);
+                boolean isAcidRiver = g > 185 && r < 72 && b > 35 && b < 115 && (g - r) > 130 && (g - b) > 95;
                 boolean isBlueWater = b > g + 22 && b > 150 && r < 95 && (b - r) > 95;
                 boolean isPastelGas = g > 205 && r > 118 && r < 198 && b > 105 && b < 178
                         && (g - r) > 42 && (g - b) > 52;
@@ -318,22 +325,21 @@ public final class ShellyVision {
                     if (range < 0.32f) nearBushHits++;
                 }
 
-                // Fast incoming enemy projectile detection
-                int projScore = (r > 200 && g < 95 && ((r - g > 110 && r - b > 75) || (b > 185 && r - g > 90)))
-                        ? (r + (b >> 1)) : 0;
-                if (hasPrevFrame && projScore > 215 && (projScore - prevProj[idx]) > 90) {
-                    if (range > 0.15f && range < 1.15f && range < bestThreatDist) {
-                        bestThreatDist = range;
-                        obs.hasThreat = true;
-                        obs.threatDx = dx;
-                        obs.threatDy = dy;
-                    }
+                // Multi-color enemy projectile energy (crimson/red/magenta glow OR fiery orange-yellow/white bullet core)
+                int projScore = 0;
+                if (r > 205 && g < 105 && ((r - g > 105 && r - b > 70) || (b > 180 && r - g > 95))) {
+                    projScore = r + (b >> 1);
+                } else if (r > 228 && g > 165 && b < 120 && (r - b) > 115) {
+                    projScore = r + (g >> 1);
+                } else if (luma > 238 && (r > 235 && g > 225)) {
+                    projScore = 240;
                 }
-                prevProj[idx] = projScore;
+                currProj[idx] = projScore;
             }
         }
 
         obs.cameraMoved = !hasPrevFrame || detectCameraScroll();
+        boolean hadPrev = hasPrevFrame;
         System.arraycopy(currLuma, 0, prevLuma, 0, currLuma.length);
         hasPrevFrame = true;
         resolveBushClusterAndInBush(argb, width, height, stepX, stepY, nearBushHits, obs);
@@ -412,19 +418,83 @@ public final class ShellyVision {
             }
         }
 
-        // Suppress false-positive projectile threats caused by panning over enemy bars or Power Cube crates
-        if (obs.hasThreat) {
-            if (obs.hasEnemy && Math.hypot(obs.threatDx - obs.enemyDx, obs.threatDy - obs.enemyDy) < 0.15f) {
-                obs.hasThreat = false;
-            } else if (hadPrevEnemy && Math.hypot(obs.threatDx - (prevEnemyX - obs.selfX),
-                    obs.threatDy - (prevEnemyBarY - obs.selfY)) < 0.15f) {
-                obs.hasThreat = false;
-            } else if (obs.hasPowerBox && Math.hypot(obs.threatDx - obs.boxDx, obs.threatDy - obs.boxDy) < 0.16f) {
-                obs.hasThreat = false;
-            } else if (!obs.hasEnemy && obs.hasPowerBox && obs.arenaMotion > 1.8f) {
-                obs.hasThreat = false;
+        // Camera-compensated projectile cluster detector:
+        // Compares currProj against prevProj shifted by (lastCamDx, lastCamDy) so scrolling past red map props
+        // NEVER triggers false "Ухиляння!", and requires an enemy nearby + a compact >=2-cell moving bullet cluster!
+        if (obs.hasEnemy) {
+            recentEnemyTicks = 8;
+        } else if (recentEnemyTicks > 0) {
+            recentEnemyTicks--;
+        }
+        if (hadPrev && (obs.hasEnemy || recentEnemyTicks > 0)) {
+            int totalHot = 0;
+            for (int gy = 1; gy < GRID_H - 1; gy++) {
+                int pgy = gy + lastCamDy;
+                if (pgy < 0 || pgy >= GRID_H) continue;
+                for (int gx = 1; gx < GRID_W - 1; gx++) {
+                    int pgx = gx + lastCamDx;
+                    if (pgx < 0 || pgx >= GRID_W) continue;
+                    int idx = gy * GRID_W + gx;
+                    int cur = currProj[idx];
+                    if (cur <= 215) continue;
+                    // Check 3x3 neighborhood around camera-compensated previous cell so 1-cell jitter doesn't false-fire
+                    int maxPrev = 0;
+                    for (int oy = -1; oy <= 1; oy++) {
+                        int nyi = pgy + oy;
+                        if (nyi < 0 || nyi >= GRID_H) continue;
+                        int row = nyi * GRID_W;
+                        for (int ox = -1; ox <= 1; ox++) {
+                            int nxi = pgx + ox;
+                            if (nxi >= 0 && nxi < GRID_W) {
+                                int pv = prevProj[row + nxi];
+                                if (pv > maxPrev) maxPrev = pv;
+                            }
+                        }
+                    }
+                    if ((cur - maxPrev) > 105) {
+                        projHot[idx] = true;
+                        totalHot++;
+                    }
+                }
+            }
+            // Reject full-screen flashes / UI transitions (totalHot > 18) and isolated 1-pixel noise
+            if (totalHot >= 2 && totalHot <= 18) {
+                float bestThreatDist = 9f;
+                for (int gy = 1; gy < GRID_H - 1; gy++) {
+                    for (int gx = 1; gx < GRID_W - 1; gx++) {
+                        int idx = gy * GRID_W + gx;
+                        if (!projHot[idx]) continue;
+                        int adj = (projHot[idx - 1] ? 1 : 0) + (projHot[idx + 1] ? 1 : 0)
+                                + (projHot[idx - GRID_W] ? 1 : 0) + (projHot[idx + GRID_W] ? 1 : 0);
+                        if (adj < 1) continue; // must be a >=2-cell compact bullet cluster
+                        float nx = (Math.min(width - 1, gx * stepX + stepX / 2)) / (float) width;
+                        float ny = (Math.min(height - 1, gy * stepY + stepY / 2)) / (float) height;
+                        float dx = nx - obs.selfX;
+                        float dy = ny - obs.selfY;
+                        float range = computeShellyRange(dx, dy);
+                        if (range < 0.16f || range > 0.92f || range >= bestThreatDist) continue;
+                        // Ignore pixels right on top of enemy body/HP bar or Power Cube crate
+                        if (obs.hasEnemy && Math.hypot(dx - obs.enemyDx, dy - obs.enemyDy) < 0.08f) continue;
+                        if (hadPrevEnemy && Math.hypot(dx - (prevEnemyX - obs.selfX),
+                                dy - (prevEnemyBarY - obs.selfY)) < 0.08f) continue;
+                        if (obs.hasPowerBox && Math.hypot(dx - obs.boxDx, dy - obs.boxDy) < 0.13f) continue;
+                        // Bullet must lie generally on the enemy's side of Shelly (dot > 0.20) when enemy is visible
+                        if (obs.hasEnemy) {
+                            float dot = dx * obs.enemyDx + dy * obs.enemyDy;
+                            float denom = (float) (Math.hypot(dx, dy) * Math.hypot(obs.enemyDx, obs.enemyDy));
+                            if (denom > 0.001f && (dot / denom) < 0.20f) continue;
+                        }
+                        bestThreatDist = range;
+                        obs.hasThreat = true;
+                        obs.threatX = nx;
+                        obs.threatY = ny;
+                        obs.threatDx = dx;
+                        obs.threatDy = dy;
+                    }
+                }
             }
         }
+        System.arraycopy(currProj, 0, prevProj, 0, currProj.length);
 
         if (obs.hasEnemy) {
             if (hadPrevEnemy) {
@@ -519,6 +589,10 @@ public final class ShellyVision {
             obs.hasEnemy = false;
             obs.enemyRange = 9.0f;
             hadPrevEnemy = false;
+            // If neural detector confirms ZERO enemies on screen, never fake-dodge static red props!
+            if (recentEnemyTicks <= 0) {
+                obs.hasThreat = false;
+            }
         }
 
         // Recompute crate vector relative to exact neural player position
@@ -555,6 +629,9 @@ public final class ShellyVision {
                 obs.scene.enemyLos = TextMapEngine.hasLineOfSight(obs.scene, obs.scene.selfGx, obs.scene.selfGy, ex, ey);
             }
 
+            if (obs.hasThreat && obs.scene.at(obs.scene.nxToGx(obs.threatX), obs.scene.nyToGy(obs.threatY)) == '#') {
+                obs.hasThreat = false;
+            }
             obs.inBush = pyla.playerInBush;
             if (pyla.hasBush) {
                 obs.hasBush = true;
@@ -667,15 +744,28 @@ public final class ShellyVision {
             }
         }
         int whiteAboveBar = 0;
-        for (int dy = -3; dy <= 0; dy++) {
+        int darkOutline = 0;
+        for (int dy = -3; dy <= 2; dy++) {
             int py = y + dy;
-            if (py < 0) continue;
+            if (py < 0 || py >= h) continue;
             int r2 = py * w;
-            for (int dx = -4; dx <= 6; dx++) {
+            for (int dx = -6; dx <= 7; dx++) {
                 int px = clampInt(cx + dx, 0, w - 1);
                 int c = argb[r2 + px];
-                if (((c >> 16) & 0xFF) > 180 && ((c >> 8) & 0xFF) > 180 && (c & 0xFF) > 180) {
-                    whiteAboveBar++;
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                int luma = (r * 77 + g * 150 + b * 29) >> 8;
+                if (dy >= -2 && luma < 58) {
+                    darkOutline++;
+                }
+                if (dy <= 0 && dx >= -4 && dx <= 6) {
+                    int maxC = Math.max(r, Math.max(g, b));
+                    int minC = Math.min(r, Math.min(g, b));
+                    // Pure crisp white HP digits (rejects light grey/beige/snow highlights above plain wooden crates!)
+                    if (r > 205 && g > 205 && b > 205 && (maxC - minC) < 35) {
+                        whiteAboveBar++;
+                    }
                 }
             }
         }
@@ -713,9 +803,9 @@ public final class ShellyVision {
                 int luma = (((c >> 16) & 0xFF) * 77 + ((c >> 8) & 0xFF) * 150 + (c & 0xFF) * 29) >> 8;
                 if (luma < 68) darkRight++;
             }
-            // Low-HP Power Cube crate (e.g. "1020") MUST have white HP digits above AND dark empty HP bar frame to the right;
+            // Low-HP Power Cube crate (e.g. "1020") MUST have crisp white HP digits + black bar outline + dark empty HP bar right;
             // rejects plain wooden wall crates that have no HP bar!
-            if (tanWoodHits >= 12 && whiteAboveBar >= 2 && darkRight >= 3) {
+            if (tanWoodHits >= 12 && whiteAboveBar >= 2 && darkRight >= 3 && darkOutline >= 5 && nearRed <= 3 && vRed <= 3) {
                 float boxCenterNx = Math.min(0.95f, (cx + 4f) / w);
                 recordPowerBoxCandidate(obs, boxCenterNx, y / (float) h);
                 return currentBestEnemyRange;
@@ -733,9 +823,9 @@ public final class ShellyVision {
         float barNx = cx / (float) w;
         float barNy = y / (float) h;
         if (tanWoodHits >= 11) {
-            // Only real Power Cube crates have bright white HP digits (8500/6000/3060) above their red bar;
-            // plain wooden map wall crates have whiteAboveBar == 0 -> reject completely (neither box nor enemy)!
-            if (whiteAboveBar >= 2) {
+            // Only real Power Cube crates have BOTH crisp white HP digits (8500/6000/3060) AND solid black HP-bar border
+            // AND a thin horizontal HP bar (vRed <= 3); plain wooden wall crates fail this and are rejected completely!
+            if (whiteAboveBar >= 2 && darkOutline >= 5 && nearRed <= 3 && vRed <= 3) {
                 recordPowerBoxCandidate(obs, barNx, barNy);
             }
             return currentBestEnemyRange;
@@ -770,25 +860,28 @@ public final class ShellyVision {
                 }
             }
         }
-        return (bestDx != 0 || bestDy != 0) && zeroSad > 0L && (bestSad * 100L) < (zeroSad * 88L);
+        boolean moved = (bestDx != 0 || bestDy != 0) && zeroSad > 0L && (bestSad * 100L) < (zeroSad * 88L);
+        lastCamDx = moved ? bestDx : 0;
+        lastCamDy = moved ? bestDy : 0;
+        return moved;
     }
 
     // Multi-theme Brawl Stars Showdown bush classifier:
     // Covers classic green grass, spooky/mortuary teal bushes, desert golden-yellow/olive bushes,
     // and 50%-transparent faded bushes when Shelly stands inside them.
     static boolean isBushPixel(int r, int g, int b, boolean allowFaded) {
-        // Never treat neon-green acid rivers/pipes or pastel mint poison gas as bushes
-        if ((g > 206 && r < 90 && b > 30 && b < 118 && (g - r) > 115 && (g - b) > 85)
-                || (g > 188 && r < 42 && b > 35 && b < 105 && (g - r) > 150 && (g - b) > 90)) return false;
+        // Never treat neon-green acid rivers or pastel mint poison gas as bushes
+        if (g > 185 && r < 72 && b > 35 && b < 115 && (g - r) > 130 && (g - b) > 95) return false;
         if (g > 205 && r > 118 && r < 198 && b > 105 && b < 178 && (g - r) > 42 && (g - b) > 52) return false;
         // Never treat blue water ponds as bushes
         if (b > g + 22 && b > 150 && r < 95 && (b - r) > 95) return false;
-        // Reject dark-green metal sewer/acid pipe walls (measured RGB ~(17..28, 114..132, 43..68) on t_005)
-        if (r < 32 && g < 134 && b < 76) return false;
+
+        // Never treat bright metallic/neon green industrial sewer pipes as bushes
+        if (g > 192 && r < 68 && (g - r) > 125) return false;
 
         if (!allowFaded) {
-            boolean greenBush = g > 132 && g < 208 && r >= 30 && r < 125 && b < 95
-                    && (g - r) > 42 && (g - b) > 48;
+            boolean greenBush = g > 108 && g < 200 && r >= 15 && r < 130 && b < 110
+                    && (g - r) > 36 && (g - b) > 36;
             boolean tealBush = g > 88 && g < 205 && b > 80 && b < 198 && r < 88
                     && (g - r) > 38 && (b - r) > 28 && (b - g) <= 22;
             boolean desertBush = r > 150 && r < 248 && g > 140 && g < 235 && b < 85

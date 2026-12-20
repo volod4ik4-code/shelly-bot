@@ -72,6 +72,7 @@ public final class PylaOnnxDetector {
     private ExecutorService workerExec;
     private long lastTileRunMs = 0L;
     private byte[] cachedTileClassIds = null;
+    private float[] cachedTileConf = null;
     private final float[] cachedTileMeta = new float[5];
 
     // Pre-allocated input tensor buffers (reused on single worker thread -> zero GC churn!)
@@ -208,11 +209,19 @@ public final class PylaOnnxDetector {
             try {
                 tOut = tileSession.run(Collections.singletonMap("images", tIn));
                 byte[][][] cids = (byte[][][]) tOut.get("class_ids").get().getValue();
+                float[][][] confs = tOut.get("confidence").isPresent()
+                        ? (float[][][]) tOut.get("confidence").get().getValue() : null;
                 if (cachedTileClassIds == null || cachedTileClassIds.length != TILE_H * TILE_W) {
                     cachedTileClassIds = new byte[TILE_H * TILE_W];
                 }
+                if (confs != null && (cachedTileConf == null || cachedTileConf.length != TILE_H * TILE_W)) {
+                    cachedTileConf = new float[TILE_H * TILE_W];
+                }
                 for (int y = 0; y < TILE_H; y++) {
                     System.arraycopy(cids[0][y], 0, cachedTileClassIds, y * TILE_W, TILE_W);
+                    if (confs != null) {
+                        System.arraycopy(confs[0][y], 0, cachedTileConf, y * TILE_W, TILE_W);
+                    }
                 }
                 lastTileRunMs = nowMs;
             } finally {
@@ -222,7 +231,7 @@ public final class PylaOnnxDetector {
         }
 
         if (cachedTileClassIds != null) {
-            decodeTerrainMap(cachedTileClassIds, cachedTileMeta, argb, w, h, res);
+            decodeTerrainMap(cachedTileClassIds, cachedTileConf, cachedTileMeta, res);
         }
 
         res.lastInferMs = (int) ((System.nanoTime() - t0) / 1_000_000L);
@@ -310,47 +319,54 @@ public final class PylaOnnxDetector {
         }
     }
 
-    private static void decodeTerrainMap(byte[] cids, float[] tm, int[] argb, int srcW, int srcH, PylaResult res) {
+    private static void decodeTerrainMap(byte[] cids, float[] confs, float[] tm, PylaResult res) {
         res.hasTileMap = true;
         float padX = tm[1];
         float padY = tm[2];
         float newW = tm[3];
         float newH = tm[4];
 
-        // 1. Sample 32x14 semantic grid directly from PylaAI's 832x480 segmentation map
-        // Classes: 0=ground, 1=wall, 2=bush, 3=rope_fence, 4=water, 5=out_of_bounds,
-        //          6=indestructible_wall, 13=fragile, 14=gas
+        // 1. Sample 3x3 sub-grid per cell from PylaAI's 832x480 segmentation map with confidence gating:
+        //    Classes: 0=ground, 1=wall, 2=bush, 3=rope_fence, 4=water, 5=out_of_bounds,
+        //             6=indestructible_wall, 13=fragile, 14=gas
+        //    High-confidence bush gating (conf >= 0.62, >= 5/9 votes, wall wins at >= 3/9) prevents green pipes from acting as bushes!
         int nearGasHits = 0;
         float gPushX = 0f;
         float gPushY = 0f;
+        float cellSpanX = (TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0) / TextMapEngine.GW;
+        float cellSpanY = (TextMapEngine.MAP_Y1 - TextMapEngine.MAP_Y0) / TextMapEngine.GH;
 
         for (int gy = 0; gy < TextMapEngine.GH; gy++) {
-            float ny = TextMapEngine.MAP_Y0 + ((gy + 0.5f) / TextMapEngine.GH) * (TextMapEngine.MAP_Y1 - TextMapEngine.MAP_Y0);
-            int py = clampInt(Math.round(padY + ny * newH), 0, TILE_H - 1);
-            int rowOff = py * TILE_W;
+            float ny = TextMapEngine.MAP_Y0 + (gy + 0.5f) * cellSpanY;
             for (int gx = 0; gx < TextMapEngine.GW; gx++) {
-                float nx = TextMapEngine.MAP_X0 + ((gx + 0.5f) / TextMapEngine.GW) * (TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0);
-                int px = clampInt(Math.round(padX + nx * newW), 0, TILE_W - 1);
-                int cid = cids[rowOff + px] & 0xFF;
+                float nx = TextMapEngine.MAP_X0 + (gx + 0.5f) * cellSpanX;
+
+                int wallVotes = 0;
+                int bushVotes = 0;
+                int waterVotes = 0;
+                int gasVotes = 0;
+                for (int sy = -1; sy <= 1; sy++) {
+                    int py = clampInt(Math.round(padY + (ny + sy * cellSpanY * 0.28f) * newH), 0, TILE_H - 1);
+                    int rowOff = py * TILE_W;
+                    for (int sx = -1; sx <= 1; sx++) {
+                        int px = clampInt(Math.round(padX + (nx + sx * cellSpanX * 0.28f) * newW), 0, TILE_W - 1);
+                        int off = rowOff + px;
+                        int cid = cids[off] & 0xFF;
+                        float cf = confs != null ? confs[off] : 1.0f;
+                        if (cid == 14 && cf >= 0.45f) {
+                            gasVotes++;
+                        } else if (cid == 4 && cf >= 0.48f) {
+                            waterVotes++;
+                        } else if (cid == 1 || cid == 3 || cid == 5 || cid == 6 || cid == 13) {
+                            wallVotes++;
+                        } else if (cid == 2 && cf >= 0.62f) {
+                            bushVotes++;
+                        }
+                    }
+                }
 
                 char ch = '.';
-                if (cid == 1 || cid == 3 || cid == 5 || cid == 6 || cid == 13) {
-                    ch = '#';
-                } else if (cid == 2) {
-                    // Guard against green sewer/acid pipes misclassified as bush: check actual cell RGB
-                    int sx = clampInt(Math.round(nx * srcW), 0, srcW - 1);
-                    int sy = clampInt(Math.round(ny * srcH), 0, srcH - 1);
-                    int rgb = argb[sy * srcW + sx];
-                    int rr = (rgb >> 16) & 0xFF;
-                    int gg = (rgb >> 8) & 0xFF;
-                    int bb = rgb & 0xFF;
-                    boolean neonAcid = (gg > 206 && rr < 90 && bb > 30 && bb < 118 && (gg - rr) > 115 && (gg - bb) > 85)
-                            || (gg > 188 && rr < 42 && bb > 35 && bb < 105 && (gg - rr) > 150 && (gg - bb) > 90);
-                    boolean darkPipe = rr < 32 && gg < 134 && bb < 76;
-                    ch = neonAcid ? '~' : (darkPipe ? '#' : '*');
-                } else if (cid == 4) {
-                    ch = '~';
-                } else if (cid == 14) {
+                if (gasVotes >= 4) {
                     ch = 'X';
                     float dx = nx - res.playerX;
                     float dy = ny - res.playerY;
@@ -361,6 +377,12 @@ public final class PylaOnnxDetector {
                         gPushY -= (dy / Math.max(0.05f, r)) * wgt;
                         if (r < 0.45f) nearGasHits++;
                     }
+                } else if (waterVotes >= 4) {
+                    ch = '~';
+                } else if (wallVotes >= 3) {
+                    ch = '#';
+                } else if (bushVotes >= 5) {
+                    ch = '*';
                 }
                 res.grid[gy * TextMapEngine.GW + gx] = ch;
             }
@@ -387,10 +409,11 @@ public final class PylaOnnxDetector {
             for (int dx = -12; dx <= 12; dx += 6) {
                 int x = clampInt(fpx + dx, 0, TILE_W - 1);
                 footTot++;
-                if ((cids[rOff + x] & 0xFF) == 2) footBush++;
+                int off = rOff + x;
+                if ((cids[off] & 0xFF) == 2 && (confs == null || confs[off] >= 0.58f)) footBush++;
             }
         }
-        res.playerInBush = footTot > 0 && footBush >= 4;
+        res.playerInBush = footTot > 0 && footBush >= 5;
 
         // 3. Nearest neural bush cluster centroid on the 32x14 grid
         float bestBushR = 9f;

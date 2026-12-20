@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v4.5 PylaAI ONNX + PIPE FILTER SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v4.6 PylaAI ONNX + BOX/PIPE/DODGE SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -551,15 +551,25 @@ public final class ShellySelfCheck {
         assertTrue(!hudObs.hasEnemy && !hudObs.hasBush,
                 "Radar telemetry panel bounds must be completely masked out from enemy & bush scans!");
 
-        // Plain wooden map wall crate (reddish rim + tan wood, ZERO white HP digits) MUST NOT be detected as Power Cube box!
+        // Plain wooden map wall crate (reddish rim + tan wood + bright snow/floor highlight above, NO black HP bar outline)
+        // MUST NOT be detected as Power Cube box!
         int[] wallCrate = new int[320 * 144];
         Arrays.fill(wallCrate, 0xFF422C4E);
         fillRect(wallCrate, 320, 144, 0.48f, 0.40f, 0.52f, 0.42f, 0xFF59FF39);
-        fillRect(wallCrate, 320, 144, 0.60f, 0.41f, 0.635f, 0.422f, 0xFFD02030); // reddish top trim, no white HP digits!
+        fillRect(wallCrate, 320, 144, 0.59f, 0.39f, 0.65f, 0.41f, 0xFFE8E8E8); // bright white snow/highlight above crate, NO black HP outline!
+        fillRect(wallCrate, 320, 144, 0.60f, 0.41f, 0.635f, 0.422f, 0xFFD02030); // reddish top trim
         fillRect(wallCrate, 320, 144, 0.59f, 0.43f, 0.65f, 0.53f, 0xFFD98738); // plain tan wooden wall box
         ShellyVision.Observation wcObs = new ShellyVision().analyze(wallCrate, 320, 144, new BotConfig());
         assertTrue(!wcObs.hasPowerBox && !wcObs.hasEnemy,
-                "Plain wooden wall crate with no white HP digits must NOT be detected as Power Cube box or enemy!");
+                "Plain wooden wall crate with bright snow above (no black HP border) must NOT be detected as Power Cube box or enemy!");
+
+        // Bright neon/metallic green industrial pipe MUST NOT be detected as a bush!
+        int[] pipeFrame = new int[320 * 144];
+        Arrays.fill(pipeFrame, 0xFF422C4E);
+        fillRect(pipeFrame, 320, 144, 0.48f, 0.40f, 0.52f, 0.42f, 0xFF59FF39);
+        fillRect(pipeFrame, 320, 144, 0.62f, 0.30f, 0.72f, 0.45f, 0xFF28DE38); // bright green sewer pipe
+        ShellyVision.Observation pipeObs = new ShellyVision().analyze(pipeFrame, 320, 144, new BotConfig());
+        assertTrue(!pipeObs.hasBush, "Bright neon green industrial pipe must NOT be detected as bush!");
 
         // Strict 1-tile wall LOS: even at point-blank (r=0.25) across a 1-tile wall, Shelly MUST NOT shoot normal attack!
         TextMapEngine.SceneText thinWall = new TextMapEngine.SceneText();
@@ -585,11 +595,6 @@ public final class ShellySelfCheck {
         ShellyBrain.Decision dWall = new ShellyBrain().decide(behindWall, wallCfg, 2.22f, 1000L);
         assertTrue(!dWall.fireAttack && !dWall.tapGadget,
                 "Shelly MUST NOT waste normal attack or gadget shooting into a 1-tile wall at point-blank!");
-
-        // Green metal pipes (21,121,55) and neon acid pipe rims (78,216,104) MUST NOT be classified as bushes!
-        assertTrue(!ShellyVision.isBushPixel(21, 121, 55, false), "Dark green pipe wall must NOT be a bush!");
-        assertTrue(!ShellyVision.isBushPixel(78, 216, 104, false), "Neon acid pipe rim must NOT be a bush!");
-        assertTrue(ShellyVision.isBushPixel(51, 189, 50, false), "Classic green grass bush must STILL match!");
     }
 
     private static void testPylaOnnxNeuralEngineOnRealFrames() throws Exception {
@@ -760,13 +765,27 @@ public final class ShellySelfCheck {
         int w = 320, h = 148;
         int[] frame = new int[w * h];
 
+        // 1. Panning over a static red map decoration with NO enemy on screen MUST NOT trigger fake "Ухиляння!"
         Arrays.fill(frame, 0xFF8A4F6A);
         fillRect(frame, w, h, 0.48f, 0.40f, 0.52f, 0.415f, 0xFF59FF39);
+        fillRect(frame, w, h, 0.30f, 0.30f, 0.33f, 0.33f, 0xFFFF1028);
         vision.analyze(frame, w, h, cfg);
+        Arrays.fill(frame, 0xFF8A4F6A);
+        fillRect(frame, w, h, 0.48f, 0.40f, 0.52f, 0.415f, 0xFF59FF39);
+        fillRect(frame, w, h, 0.32f, 0.30f, 0.35f, 0.33f, 0xFFFF1028); // shifted red prop, zero enemy
+        ShellyVision.Observation noEnemyPan = vision.analyze(frame, w, h, cfg);
+        assertTrue(!noEnemyPan.hasThreat, "Red map prop scrolling with NO enemy must NOT trigger fake dodge!");
 
-        fillRect(frame, w, h, 0.485f, 0.30f, 0.515f, 0.33f, 0xFFFF1028);
-        ShellyVision.Observation obs2 = vision.analyze(frame, w, h, cfg);
-        assertTrue(obs2.hasThreat, "Incoming red bullet must trigger threat");
+        // 2. Real incoming bullet cluster flying from visible enemy above toward Shelly MUST trigger dodge!
+        ShellyVision vision2 = new ShellyVision();
+        Arrays.fill(frame, 0xFF8A4F6A);
+        fillRect(frame, w, h, 0.48f, 0.40f, 0.52f, 0.415f, 0xFF59FF39); // Shelly
+        fillRect(frame, w, h, 0.47f, 0.14f, 0.53f, 0.155f, 0xFFE81428); // Enemy crimson HP bar directly above
+        vision2.analyze(frame, w, h, cfg);
+
+        fillRect(frame, w, h, 0.475f, 0.28f, 0.525f, 0.34f, 0xFFFF1028); // Incoming 2+ cell red projectile between enemy & Shelly
+        ShellyVision.Observation obs2 = vision2.analyze(frame, w, h, cfg);
+        assertTrue(obs2.hasThreat, "Incoming red bullet cluster from visible enemy must trigger threat");
 
         ShellyBrain.Decision dodge = brain.decide(obs2, cfg, 2.17f, 1000L);
         assertTrue(dodge.active && Math.abs(dodge.moveX) > 0.65f, "Must juke horizontally against vertical bullet");

@@ -261,6 +261,13 @@ public final class RadarOverlayView extends View {
                     ex - 95f, Math.max(34f, ey - 26f), 0xFFFF80AB);
         }
 
+        if (o.hasThreat) {
+            float tx = o.threatX * w;
+            float ty = o.threatY * h;
+            canvas.drawCircle(tx, ty, 14f, gasPaint);
+            drawTag(canvas, "⚡ КУЛЯ!", tx - 38f, Math.max(34f, ty - 18f), 0xFFEEFF41);
+        }
+
         if (o.hasExitBtn) {
             drawTag(canvas, "🔘 ВИЙТИ", o.exitBtnX * w - 45f, o.exitBtnY * h - 18f, 0xFF80D8FF);
         } else if (o.hasLobbyPlayBtn) {
