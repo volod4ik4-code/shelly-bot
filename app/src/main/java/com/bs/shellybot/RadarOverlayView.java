@@ -48,54 +48,55 @@ public final class RadarOverlayView extends View {
 
     public RadarOverlayView(Context context) {
         super(context);
+        // ALL radar overlay colors use B >= 170 so MediaProjection capture NEVER triggers
+        // yellow/green self-HP (B<155), crimson enemy/box HP (B<112), or green bush (B<115)!
         selfPaint.setStyle(Paint.Style.STROKE);
-        selfPaint.setStrokeWidth(3.2f);
-        selfPaint.setColor(0xEE00E5FF);
+        selfPaint.setStrokeWidth(2.6f);
+        selfPaint.setColor(0xDD80E5FF);
 
         outerConePaint.setStyle(Paint.Style.STROKE);
-        outerConePaint.setStrokeWidth(1.6f);
-        outerConePaint.setColor(0x4400E5FF);
+        outerConePaint.setStrokeWidth(1.4f);
+        outerConePaint.setColor(0x3880E5FF);
 
         killZonePaint.setStyle(Paint.Style.STROKE);
-        killZonePaint.setStrokeWidth(2.4f);
-        killZonePaint.setColor(0x9900E5FF);
+        killZonePaint.setStrokeWidth(2.0f);
+        killZonePaint.setColor(0x8880E5FF);
 
         pathPaint.setStyle(Paint.Style.STROKE);
-        pathPaint.setStrokeWidth(3.8f);
-        pathPaint.setColor(0xEE69F0AE);
+        pathPaint.setStrokeWidth(4.0f);
+        pathPaint.setColor(0xEE00D8FF);
 
-        // Feedback-safe full-cell arena tile markers (high-B violet/cyan fills never trigger crimson HP or green bush heuristics!)
         bushPaint.setStyle(Paint.Style.STROKE);
-        bushPaint.setStrokeWidth(2.2f);
-        bushPaint.setColor(0xCC64FFDA);
+        bushPaint.setStrokeWidth(2.0f);
+        bushPaint.setColor(0xBB80F0FF);
         bushFillPaint.setStyle(Paint.Style.FILL);
-        bushFillPaint.setColor(0x3600E5FF);
+        bushFillPaint.setColor(0x2E00D8FF);
 
         wallPaint.setStyle(Paint.Style.STROKE);
-        wallPaint.setStrokeWidth(2.0f);
-        wallPaint.setColor(0xCCCE93D8);
+        wallPaint.setStrokeWidth(1.8f);
+        wallPaint.setColor(0xBBCE93D8);
         wallFillPaint.setStyle(Paint.Style.FILL);
-        wallFillPaint.setColor(0x4C9C64FF);
+        wallFillPaint.setColor(0x3E9C64FF);
 
         waterPaint.setStyle(Paint.Style.STROKE);
-        waterPaint.setStrokeWidth(2.0f);
-        waterPaint.setColor(0xCC40C4FF);
+        waterPaint.setStrokeWidth(1.8f);
+        waterPaint.setColor(0xBB80D8FF);
         waterFillPaint.setStyle(Paint.Style.FILL);
-        waterFillPaint.setColor(0x4429B6F6);
+        waterFillPaint.setColor(0x3640C4FF);
 
         gasPaint.setStyle(Paint.Style.STROKE);
-        gasPaint.setStrokeWidth(2.2f);
-        gasPaint.setColor(0xDDEE00FF);
+        gasPaint.setStrokeWidth(2.0f);
+        gasPaint.setColor(0xCCE040FB);
         gasFillPaint.setStyle(Paint.Style.FILL);
-        gasFillPaint.setColor(0x44EEFF41);
+        gasFillPaint.setColor(0x34E040FB);
 
         enemyPaint.setStyle(Paint.Style.STROKE);
         enemyPaint.setStrokeWidth(3.0f);
-        enemyPaint.setColor(0xEEFF4090); // B=144 (>112) -> never triggers crimson HP pixel scanner!
+        enemyPaint.setColor(0xEEFF40B0); // B=176 -> never triggers crimson HP pixel scanner!
 
         boxPaint.setStyle(Paint.Style.STROKE);
         boxPaint.setStrokeWidth(2.6f);
-        boxPaint.setColor(0xEEFFD54F);
+        boxPaint.setColor(0xEEF3E5F5); // bright lavender-white (B=245 -> never triggers yellow self-HP!)
 
         labelBgPaint.setStyle(Paint.Style.FILL);
         labelBgPaint.setColor(0xBB0D0A1A);
@@ -214,7 +215,7 @@ public final class RadarOverlayView extends View {
                     py = ny;
                 }
                 canvas.drawCircle(px, py, 10f, pathPaint);
-                drawTag(canvas, "🏁 A* ЦІЛЬ", px - 36f, Math.max(34f, py - 16f), 0xFF69F0AE);
+                drawTag(canvas, "🏁 A* ЦІЛЬ", px - 36f, Math.max(34f, py - 16f), 0xFF80E5FF);
             }
         }
 
@@ -229,12 +230,12 @@ public final class RadarOverlayView extends View {
         coneRect.set(sx - krx, sy - kry, sx + krx, sy + kry);
         canvas.drawOval(coneRect, killZonePaint);
 
-        canvas.drawCircle(sx, sy, 12f, selfPaint);
+        canvas.drawCircle(sx, sy, 22f, selfPaint);
 
         if (o.inPoisonGas) {
-            drawTag(canvas, "☠ ТИ В ЯДІ!", sx - 52f, Math.max(36f, sy - 42f), 0xFFEEFF41);
+            drawTag(canvas, "☠ ТИ В ЯДІ!", sx - 52f, Math.max(36f, sy - 46f), 0xFFEA80FC);
         } else if (o.inBush) {
-            drawTag(canvas, "🌿 В КУЩІ (схована)", sx - 78f, Math.max(36f, sy - 42f), 0xFF64FFDA);
+            drawTag(canvas, "🌿 В КУЩІ", sx - 44f, Math.max(36f, sy - 46f), 0xFF80F0FF);
         }
 
         // Joystick movement vector arrow
@@ -252,7 +253,7 @@ public final class RadarOverlayView extends View {
             canvas.drawCircle(gx, gy, 16f, bushPaint);
             canvas.drawLine(sx, sy, gx, gy, bushPaint);
             int bPct = Math.round(o.bushRange * 100f);
-            drawTag(canvas, "🌿 КУЩ " + bPct + "%", gx - 48f, Math.max(34f, gy - 20f), 0xFF64FFDA);
+            drawTag(canvas, "🌿 КУЩ " + bPct + "%", gx - 48f, Math.max(34f, gy - 20f), 0xFF80F0FF);
         }
 
         if (o.hasPowerCube) {
@@ -261,7 +262,7 @@ public final class RadarOverlayView extends View {
             canvas.drawCircle(cx, cy, 15f, pathPaint);
             canvas.drawLine(sx, sy, cx, cy, pathPaint);
             int cpct = Math.round(o.cubeRange * 100f);
-            drawTag(canvas, "🟢 КУБ " + cpct + "%", cx - 48f, Math.max(34f, cy - 20f), 0xFF69F0AE);
+            drawTag(canvas, "🟢 КУБ " + cpct + "%", cx - 48f, Math.max(34f, cy - 20f), 0xFF80F0FF);
         }
 
         if (o.hasPowerBox) {
@@ -272,7 +273,7 @@ public final class RadarOverlayView extends View {
             int pct = Math.round(o.boxRange * 100f);
             boolean los = o.scene == null || o.scene.boxLos;
             drawTag(canvas, "📦 БАНКА " + pct + "%" + (los ? "" : " [СТІНА]"),
-                    bx - 64f, Math.max(34f, by - 22f), 0xFFFFD54F);
+                    bx - 64f, Math.max(34f, by - 22f), 0xFFF3E5F5);
         }
 
         if (o.hasEnemy) {
@@ -286,20 +287,20 @@ public final class RadarOverlayView extends View {
                     : (o.enemyRange <= ShellyBrain.MID_DAMAGE_RANGE ? "2040" : "чіп 680");
             String losTag = los ? "✅" : "🧱СТІНА";
             drawTag(canvas, "🎯 ВОРОГ " + pct + "% (" + dmgZone + " " + losTag + ")",
-                    ex - 95f, Math.max(34f, ey - 26f), 0xFFFF80AB);
+                    ex - 95f, Math.max(34f, ey - 26f), 0xFFFF80D5);
         }
 
         if (o.hasThreat) {
             float tx = o.threatX * w;
             float ty = o.threatY * h;
             canvas.drawCircle(tx, ty, 14f, gasPaint);
-            drawTag(canvas, "⚡ КУЛЯ!", tx - 38f, Math.max(34f, ty - 18f), 0xFFEEFF41);
+            drawTag(canvas, "⚡ КУЛЯ!", tx - 38f, Math.max(34f, ty - 18f), 0xFFEA80FC);
         }
 
         if (o.hasExitBtn) {
             drawTag(canvas, "🔘 ВИЙТИ", o.exitBtnX * w - 45f, o.exitBtnY * h - 18f, 0xFF80D8FF);
         } else if (o.hasLobbyPlayBtn) {
-            drawTag(canvas, "🔘 ГРАТИ", o.playBtnX * w - 45f, o.playBtnY * h - 18f, 0xFFFFD54F);
+            drawTag(canvas, "🔘 ГРАТИ", o.playBtnX * w - 45f, o.playBtnY * h - 18f, 0xFFF3E5F5);
         }
 
         // 5. Top-center live ACTION banner + Detailed Ukrainian Telemetry Panel (top-left, exported to cfg.radarHudNx0..Ny1!)
@@ -311,7 +312,7 @@ public final class RadarOverlayView extends View {
                 : (d.spamAttack ? "💥СПАМ" : (d.fireAttack ? "🔫АТАКА" : (d.tapPlayAgain ? "🔘UI" : "—"))))))
                 : "—";
         drawTag(canvas, "⚡ " + bannerAction + " | " + bannerMove + " | " + bannerFire,
-                w * 0.50f - 140f, Math.max(30f, h * 0.085f), 0xFFFFD54F);
+                w * 0.50f - 140f, Math.max(30f, h * 0.085f), 0xFFF3E5F5);
 
         drawTelemetryPanel(canvas, w, h, cfg, o, d, wallCells, bushCells, waterCells, gasCells);
     }

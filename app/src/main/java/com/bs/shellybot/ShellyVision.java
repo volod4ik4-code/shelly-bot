@@ -107,6 +107,9 @@ public final class ShellyVision {
 
     private float trackedSelfX = 0.50f;
     private float trackedSelfY = 0.50f;
+    private float lastPylaSelfX = 0.50f;
+    private float lastPylaSelfY = 0.50f;
+    private boolean hasPylaSelf = false;
     private float smoothedHp = 0.95f;
     private int lastAmmo = 3;
 
@@ -196,8 +199,17 @@ public final class ShellyVision {
         if (bestSelfFound) {
             barCenterX = bestCx / (float) width;
             barCenterY = bestY / (float) height;
-            trackedSelfX = clamp(barCenterX, 0.08f, 0.92f);
-            trackedSelfY = clamp(barCenterY + 0.085f, 0.16f, 0.90f);
+            float candSelfX = clamp(barCenterX, 0.08f, 0.92f);
+            float candSelfY = clamp(barCenterY + 0.085f, 0.16f, 0.90f);
+            float jump = (float) Math.hypot(candSelfX - trackedSelfX, candSelfY - trackedSelfY);
+            // Anti-teleport guard: reject sudden >0.14 jumps on weak heuristic locks (prevents radar flying off player!)
+            if (!hasPrevFrame || jump <= 0.14f || bestScore >= 115) {
+                trackedSelfX = candSelfX;
+                trackedSelfY = candSelfY;
+            } else {
+                trackedSelfX = trackedSelfX * 0.90f + 0.50f * 0.10f;
+                trackedSelfY = trackedSelfY * 0.90f + 0.50f * 0.10f;
+            }
 
             int hpRowPy = clampInt(bestY, 0, height - 1);
             int bxStart = Math.max(0, (int) ((barCenterX - 0.032f) * width));
@@ -577,10 +589,24 @@ public final class ShellyVision {
         obs.pylaTileMs = pyla.tileMs;
 
         if (pyla.hasPlayer) {
-            obs.selfX = pyla.playerX;
-            obs.selfY = pyla.playerY;
-            trackedSelfX = pyla.playerX;
-            trackedSelfY = pyla.playerY;
+            float pJump = (float) Math.hypot(pyla.playerX - lastPylaSelfX, pyla.playerY - lastPylaSelfY);
+            if (!hasPylaSelf || pJump <= 0.22f || pyla.playerConf >= 0.65f) {
+                lastPylaSelfX = pyla.playerX;
+                lastPylaSelfY = pyla.playerY;
+                hasPylaSelf = true;
+            }
+            obs.selfX = lastPylaSelfX;
+            obs.selfY = lastPylaSelfY;
+            trackedSelfX = lastPylaSelfX;
+            trackedSelfY = lastPylaSelfY;
+        } else if (hasPylaSelf) {
+            // Player briefly occluded (explosion/bush): hold neural position decaying gently to center instead of jumping!
+            lastPylaSelfX = lastPylaSelfX * 0.92f + 0.50f * 0.08f;
+            lastPylaSelfY = lastPylaSelfY * 0.92f + 0.50f * 0.08f;
+            obs.selfX = lastPylaSelfX;
+            obs.selfY = lastPylaSelfY;
+            trackedSelfX = lastPylaSelfX;
+            trackedSelfY = lastPylaSelfY;
         }
 
         // Trust PylaAI neural entity detector for enemies (immune to skins, red damage text, low-HP bars, red pills)

@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v5.0 FULL RADAR + WALL A* BUSH + PylaAI SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v5.1 ANTI-TELEPORT + FEEDBACK-SAFE RADAR SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -554,6 +554,18 @@ public final class ShellySelfCheck {
         assertTrue(dSurvBush.moveY < -0.25f,
                 "SURVIVAL bush seek must route UP around '#' wall via A*, not walk into wall! move=("
                         + dSurvBush.moveX + "," + dSurvBush.moveY + ") st=" + dSurvBush.status);
+
+        // Radar overlay colors (high-B violet/cyan/magenta/lavender) MUST NEVER hijack selfX/selfY or fake enemy/box/bush!
+        int[] radarColors = new int[320 * 144];
+        Arrays.fill(radarColors, 0xFF422C4E);
+        fillRect(radarColors, 320, 144, 0.48f, 0.40f, 0.52f, 0.42f, 0xFF59FF39); // Shelly at center
+        fillRect(radarColors, 320, 144, 0.14f, 0.25f, 0.24f, 0.35f, 0xFF00D8FF); // cyan A* path/bush color
+        fillRect(radarColors, 320, 144, 0.72f, 0.25f, 0.82f, 0.35f, 0xFFE040FB); // magenta gas color
+        fillRect(radarColors, 320, 144, 0.72f, 0.42f, 0.82f, 0.50f, 0xFFF3E5F5); // lavender box color
+        fillRect(radarColors, 320, 144, 0.14f, 0.42f, 0.24f, 0.50f, 0xFFFF40B0); // pink enemy circle color
+        ShellyVision.Observation rcObs = new ShellyVision().analyze(radarColors, 320, 144, new BotConfig());
+        assertTrue(Math.abs(rcObs.selfX - 0.50f) < 0.05f && !rcObs.hasEnemy && !rcObs.hasPowerBox && !rcObs.hasBush,
+                "Safe radar colors (B>=170) must NEVER hijack selfX or trigger false enemy/box/bush! selfX=" + rcObs.selfX);
 
         // Verify radar telemetry HUD box mask prevents any false crimson enemy/bush inside the telemetry panel!
         BotConfig hudCfg = new BotConfig();
