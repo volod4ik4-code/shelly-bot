@@ -69,6 +69,7 @@ public final class PylaOnnxDetector {
         public float gasPushY;
 
         public long timestampMs;
+        public long tileTimestampMs;
         public int lastInferMs;
         public int entMs;
         public int elemMs;
@@ -91,12 +92,14 @@ public final class PylaOnnxDetector {
         final float[] conf;
         final float[] meta;
         final int tileMs;
+        final long frameMs;
 
-        TileSnapshot(byte[] classIds, float[] conf, float[] meta, int tileMs) {
+        TileSnapshot(byte[] classIds, float[] conf, float[] meta, int tileMs, long frameMs) {
             this.classIds = classIds;
             this.conf = conf;
             this.meta = meta;
             this.tileMs = tileMs;
+            this.frameMs = frameMs;
         }
     }
 
@@ -214,9 +217,9 @@ public final class PylaOnnxDetector {
             public void run() {
                 try {
                     if (!closed && ready) {
-                        // Fair alternation: never let slow tileDetector starve gamemodeElementsModel (prevents ghost boxes & 2x faster entity updates!)
-                        boolean tileDue = (latestTile == null) || ((nowMs - lastTileRunMs) >= 1150L);
-                        boolean elemDue = elemSession != null && (!cachedHasElemModel || ((nowMs - lastElemRunMs) >= 650L));
+                        // Fair alternation: refresh terrain every ~680ms (camera-scroll compensated at 30fps in between!) without starving elem!
+                        boolean tileDue = (latestTile == null) || ((nowMs - lastTileRunMs) >= 680L);
+                        boolean elemDue = elemSession != null && (!cachedHasElemModel || ((nowMs - lastElemRunMs) >= 750L));
                         boolean runElem = elemDue && (!tileDue || lastRanTile);
                         boolean runTile = tileDue && !runElem;
                         PylaResult res = runInferenceInternal(frameRef, w, h, nowMs, runTile, runElem);
@@ -317,14 +320,15 @@ public final class PylaOnnxDetector {
             eIn.close();
         }
 
-        // 2. Semantic Terrain Segmentation (either sync for tests, or read latest snapshot from async tileExec!)
+        // 2. Semantic Terrain Segmentation (staggered on single worker, stamped with exact capture frameMs for 30fps scroll compensation!)
         if (runTile) {
-            latestTile = runTileSegmentationInternal(argb, w, h);
+            latestTile = runTileSegmentationInternal(argb, w, h, nowMs);
             lastTileRunMs = nowMs;
         }
         TileSnapshot snap = latestTile;
         if (snap != null) {
             res.tileMs = snap.tileMs;
+            res.tileTimestampMs = snap.frameMs;
             decodeTerrainMap(snap.classIds, snap.conf, snap.meta, res);
         }
 
@@ -334,7 +338,7 @@ public final class PylaOnnxDetector {
         return res;
     }
 
-    private TileSnapshot runTileSegmentationInternal(int[] argb, int w, int h) throws Exception {
+    private TileSnapshot runTileSegmentationInternal(int[] argb, int w, int h, long frameMs) throws Exception {
         long tt0 = System.nanoTime();
         float[] meta = new float[5];
         letterboxArgb(argb, w, h, TILE_W, TILE_H, tileInputBuf, meta);
@@ -354,7 +358,7 @@ public final class PylaOnnxDetector {
                 }
             }
             int ms = (int) ((System.nanoTime() - tt0) / 1_000_000L);
-            return new TileSnapshot(flatCids, flatConf, meta, ms);
+            return new TileSnapshot(flatCids, flatConf, meta, ms, frameMs);
         } finally {
             if (tOut != null) tOut.close();
             tIn.close();
@@ -544,6 +548,7 @@ public final class PylaOnnxDetector {
                 float nx = TextMapEngine.MAP_X0 + (gx + 0.5f) * cellSpanX;
 
                 int wallVotes = 0;
+                int oobVotes = 0;
                 int bushVotes = 0;
                 int waterVotes = 0;
                 int gasVotes = 0;
@@ -559,8 +564,10 @@ public final class PylaOnnxDetector {
                             gasVotes++;
                         } else if (cid == 4 && cf >= 0.48f) {
                             waterVotes++;
-                        } else if (cid == 1 || cid == 3 || cid == 5 || cid == 6 || cid == 13) {
+                        } else if (cid == 1 || cid == 3 || cid == 6 || cid == 13) {
                             wallVotes++;
+                        } else if (cid == 5) {
+                            oobVotes++;
                         } else if (cid == 2 && cf >= 0.62f) {
                             bushVotes++;
                         }
@@ -580,9 +587,13 @@ public final class PylaOnnxDetector {
                         gPushY -= (dy / Math.max(0.05f, r)) * wgt;
                         if (r < 0.42f) nearGasHits++;
                     }
+                } else if (wallVotes >= 2) {
+                    // Solid walls/pipes/fences win at >=2/9 (catches thin horizontal green pipes that water/ground otherwise ate!)
+                    ch = '#';
                 } else if (waterVotes >= 4) {
                     ch = '~';
-                } else if (wallVotes >= 3) {
+                } else if (oobVotes >= 5 && nx >= 0.10f && nx <= 0.90f) {
+                    // Real arena border fence (ignores 10% black pillarbox bars on ultrawide phones!)
                     ch = '#';
                 } else if (bushVotes >= 5) {
                     ch = '*';

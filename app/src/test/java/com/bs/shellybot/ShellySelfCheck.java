@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v6.5 SUPER-OVER-BUSH-FIX SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v6.6 30FPS-WALL-SCROLL-COMPENSATION + PIPE-WALLS SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -1035,6 +1035,41 @@ public final class ShellySelfCheck {
                         "run7 ready Super over teal bush (v_034, v_036) must be true & partial v_025 false! 34="
                                 + r7_34.superReady + " 36=" + r7_36.superReady + " 25=" + r7_25.superReady);
             }
+
+            //    d) 30fps camera-scroll compensation for stale tileDetector wall grid:
+            //       Simulate camera scrolling RIGHT (unique arena landmarks shift LEFT by 13px = 2 grid cells) ->
+            //       a wall '#' recorded at gx=18 in tileTimestampMs=1000 MUST shift left to gx<=17 on obs.scene.grid!
+            ShellyVision scrollVis = new ShellyVision();
+            int sw = 320, sh = 144;
+            int[] fA = new int[sw * sh];
+            int[] fB = new int[sw * sh];
+            Arrays.fill(fA, 0xFF3A2848);
+            Arrays.fill(fB, 0xFF3A2848);
+            // Non-periodic landmarks at distinct X/Y positions, shifted LEFT by 13px in fB (player walked right!)
+            int[][] rects = {{72, 34, 96, 70}, {118, 66, 134, 108}, {198, 42, 232, 82}, {244, 58, 258, 96}};
+            for (int[] rc : rects) {
+                for (int y = rc[1]; y <= rc[3]; y++) {
+                    for (int x = rc[0]; x <= rc[2]; x++) {
+                        fA[y * sw + x] = 0xFF9078A8;
+                        if (x - 13 >= 0) fB[y * sw + (x - 13)] = 0xFF9078A8;
+                    }
+                }
+            }
+            // Add bright yellow ready Super button so inMatch=true on both synthetic frames
+            fillRect(fA, sw, sh, 0.67f, 0.68f, 0.74f, 0.80f, 0xFFFFD600);
+            fillRect(fB, sw, sh, 0.67f, 0.68f, 0.74f, 0.80f, 0xFFFFD600);
+            scrollVis.recordFrameClock(1000L);
+            scrollVis.analyze(fA, sw, sh, new BotConfig());
+            scrollVis.recordFrameClock(1100L);
+            ShellyVision.Observation oScroll = scrollVis.analyze(fB, sw, sh, new BotConfig());
+            PylaOnnxDetector.PylaResult staleTile = new PylaOnnxDetector.PylaResult();
+            staleTile.hasTileMap = true;
+            staleTile.tileTimestampMs = 1000L; // captured on fA BEFORE camera scrolled!
+            Arrays.fill(staleTile.grid, '.');
+            staleTile.grid[7 * TextMapEngine.GW + 22] = '#';
+            scrollVis.applyPylaResult(oScroll, staleTile);
+            assertTrue(oScroll.scene.at(22, 7) != '#' && (oScroll.scene.at(20, 7) == '#' || oScroll.scene.at(21, 7) == '#'),
+                    "Camera-scroll compensation must shift stale tileDetector '#' wall LEFT when player walks right!");
         } finally {
             pyla.close();
         }

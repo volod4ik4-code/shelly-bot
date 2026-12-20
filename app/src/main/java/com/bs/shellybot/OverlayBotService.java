@@ -496,6 +496,7 @@ public class OverlayBotService extends Service {
                 }
                 pylaDetector.submitFrameAsync(frameBuffer, capW, capH, now);
                 downsample2x(frameBuffer, capW, capH, smallFrameBuffer, smallCapW, smallCapH);
+                vision.recordFrameClock(now);
                 obs = vision.analyze(smallFrameBuffer, smallCapW, smallCapH, cfg);
                 if (obs.inMatch) {
                     vision.applyPylaResult(obs, pylaDetector.getLatestFreshResult(now));

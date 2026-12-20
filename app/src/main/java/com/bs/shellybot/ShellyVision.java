@@ -107,6 +107,21 @@ public final class ShellyVision {
     private int scrollWindowTicks = 0;
     private int recentEnemyTicks = 0;
 
+    // 30fps cumulative camera-scroll ring buffer: shifts staggered PylaAI tileDetector grids in real time (zero wall lag!)
+    private static final int SCROLL_HIST = 64;
+    private final long[] scrollHistMs = new long[SCROLL_HIST];
+    private final float[] scrollHistX = new float[SCROLL_HIST];
+    private final float[] scrollHistY = new float[SCROLL_HIST];
+    private int scrollHistIdx = 0;
+    private int scrollHistCount = 0;
+    private float cumScrollX = 0f;
+    private float cumScrollY = 0f;
+    private long currentFrameClockMs = 0L;
+
+    public void recordFrameClock(long nowMs) {
+        currentFrameClockMs = nowMs;
+    }
+
     private float trackedSelfX = 0.50f;
     private float trackedSelfY = 0.50f;
     private float lastPylaSelfX = 0.50f;
@@ -362,6 +377,10 @@ public final class ShellyVision {
             scrollWindowTicks = 0;
         } else {
             obs.cameraMoved = detectCameraScroll();
+            if (obs.cameraMoved) {
+                cumScrollX += lastCamDx / (float) GRID_W;
+                cumScrollY += lastCamDy / (float) GRID_H;
+            }
             scrollWindowTicks++;
             // Only advance camera-scroll reference when real movement occurred OR every 8 frames (~260-320ms),
             // so smooth walking during fast 85ms joystick steps accumulates >=1 grid cell instead of falsely looking stuck!
@@ -369,6 +388,13 @@ public final class ShellyVision {
                 System.arraycopy(currLuma, 0, prevLuma, 0, currLuma.length);
                 scrollWindowTicks = 0;
             }
+        }
+        if (currentFrameClockMs > 0L) {
+            scrollHistMs[scrollHistIdx] = currentFrameClockMs;
+            scrollHistX[scrollHistIdx] = cumScrollX;
+            scrollHistY[scrollHistIdx] = cumScrollY;
+            scrollHistIdx = (scrollHistIdx + 1) % SCROLL_HIST;
+            if (scrollHistCount < SCROLL_HIST) scrollHistCount++;
         }
         resolveBushClusterAndInBush(argb, width, height, stepX, stepY, nearBushHits, obs);
         obs.inPoisonGas = nearGasHits >= 2;
@@ -729,7 +755,8 @@ public final class ShellyVision {
             if (obs.scene == null) {
                 obs.scene = new TextMapEngine.SceneText();
             }
-            System.arraycopy(pyla.grid, 0, obs.scene.grid, 0, obs.scene.grid.length);
+            // Shift neural terrain grid by exact live camera scroll since tileDetector's frame was captured (eliminates 2-3 tile wall lag!)
+            copyGridWithCameraShift(pyla.grid, obs.scene.grid, pyla.tileTimestampMs);
             // Fuse <1ms live pastel-mint poison gas clouds into neural grid so holes in tileDetector or Hypercharge flashes never erase gas!
             fuseLivePoisonGasIntoGrid(lastAnalyzedArgb, lastAnalyzedW, lastAnalyzedH, obs);
             obs.scene.calibrated = true;
@@ -771,23 +798,73 @@ public final class ShellyVision {
             if (obs.hasThreat && obs.scene.at(obs.scene.nxToGx(obs.threatX), obs.scene.nyToGy(obs.threatY)) == '#') {
                 obs.hasThreat = false;
             }
-            obs.inBush = pyla.playerInBush;
-            if (pyla.hasBush) {
-                obs.hasBush = true;
-                obs.bushX = pyla.bushX;
-                obs.bushY = pyla.bushY;
-                obs.bushDx = pyla.bushX - obs.selfX;
-                obs.bushDy = pyla.bushY - obs.selfY;
-                obs.bushRange = computeShellyRange(obs.bushDx, obs.bushDy);
-            } else {
-                obs.hasBush = false;
-                obs.bushRange = 9.0f;
+            obs.inBush = pyla.playerInBush || obs.scene.at(obs.scene.selfGx, obs.scene.selfGy) == '*';
+            // Recompute nearest bush from camera-shifted grid so bush target also stays glued to real bushes!
+            float bestBushR = 9f;
+            obs.hasBush = false;
+            obs.bushRange = 9.0f;
+            for (int gy = 0; gy < TextMapEngine.GH; gy++) {
+                float ny = obs.scene.cellCenterNy(gy);
+                for (int gx = 0; gx < TextMapEngine.GW; gx++) {
+                    if (obs.scene.grid[gy * TextMapEngine.GW + gx] != '*') continue;
+                    float nx = obs.scene.cellCenterNx(gx);
+                    float r = computeShellyRange(nx - obs.selfX, ny - obs.selfY);
+                    if (r > 0.12f && r < bestBushR) {
+                        bestBushR = r;
+                        obs.hasBush = true;
+                        obs.bushX = nx;
+                        obs.bushY = ny;
+                        obs.bushDx = nx - obs.selfX;
+                        obs.bushDy = ny - obs.selfY;
+                        obs.bushRange = r;
+                    }
+                }
             }
             // Recompute gas escape vector from fused neural + live 'X' grid (covers both tileDetector and instant pastel clouds!)
             recomputeFusedGasPush(obs);
             // Water/walls are now handled directly by A* on PylaAI's neural '#' and '~' grid
             obs.waterPushX = 0f;
             obs.waterPushY = 0f;
+        }
+    }
+
+    private void copyGridWithCameraShift(char[] src, char[] dst, long tileFrameMs) {
+        int shiftGx = 0;
+        int shiftGy = 0;
+        if (tileFrameMs > 0L && scrollHistCount > 0) {
+            int bestIdx = -1;
+            long bestDiff = Long.MAX_VALUE;
+            for (int i = 0; i < scrollHistCount; i++) {
+                long diff = Math.abs(scrollHistMs[i] - tileFrameMs);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0 && bestDiff <= 2500L) {
+                float deltaNx = -(cumScrollX - scrollHistX[bestIdx]);
+                float deltaNy = -(cumScrollY - scrollHistY[bestIdx]);
+                float cellSpanX = (TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0) / TextMapEngine.GW;
+                float cellSpanY = (TextMapEngine.MAP_Y1 - TextMapEngine.MAP_Y0) / TextMapEngine.GH;
+                shiftGx = clampInt(Math.round(deltaNx / cellSpanX), -6, 6);
+                shiftGy = clampInt(Math.round(deltaNy / cellSpanY), -4, 4);
+            }
+        }
+        if (shiftGx == 0 && shiftGy == 0) {
+            System.arraycopy(src, 0, dst, 0, dst.length);
+            return;
+        }
+        java.util.Arrays.fill(dst, '.');
+        for (int gy = 0; gy < TextMapEngine.GH; gy++) {
+            int dy = gy + shiftGy;
+            if (dy < 0 || dy >= TextMapEngine.GH) continue;
+            int srcRow = gy * TextMapEngine.GW;
+            int dstRow = dy * TextMapEngine.GW;
+            for (int gx = 0; gx < TextMapEngine.GW; gx++) {
+                int dx = gx + shiftGx;
+                if (dx < 0 || dx >= TextMapEngine.GW) continue;
+                dst[dstRow + dx] = src[srcRow + gx];
+            }
         }
     }
 
