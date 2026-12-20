@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v6.4 A*-GAS-ESCAPE + NO-ELEM-STARVE + SUPER-PULSE SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v6.5 SUPER-OVER-BUSH-FIX SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -1022,6 +1022,18 @@ public final class ShellySelfCheck {
                 ShellyVision.Observation r6_135 = new ShellyVision().analyze(loadScaledArgb(new File(run6Dir, "v_135.jpg"), 320, 144), 320, 144, r6Cfg);
                 assertTrue(!r6_135.superReady && r6_135.hyperReady,
                         "run6 v_135 must detect ready Hypercharge & partial Super=false! sup=" + r6_135.superReady + " hyp=" + r6_135.hyperReady);
+            }
+            //    c) Real bot_run7 frames: ready Super over teal bush (v_034, v_036) MUST be superReady=true; partial v_025 MUST be false!
+            File run7Dir = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run7_frames");
+            if (new File(run7Dir, "v_034.jpg").exists()) {
+                BotConfig r7Cfg = new BotConfig();
+                r7Cfg.botEnabled = true;
+                ShellyVision.Observation r7_34 = new ShellyVision().analyze(loadScaledArgb(new File(run7Dir, "v_034.jpg"), 320, 144), 320, 144, r7Cfg);
+                ShellyVision.Observation r7_36 = new ShellyVision().analyze(loadScaledArgb(new File(run7Dir, "v_036.jpg"), 320, 144), 320, 144, r7Cfg);
+                ShellyVision.Observation r7_25 = new ShellyVision().analyze(loadScaledArgb(new File(run7Dir, "v_025.jpg"), 320, 144), 320, 144, r7Cfg);
+                assertTrue(r7_34.superReady && r7_36.superReady && !r7_25.superReady,
+                        "run7 ready Super over teal bush (v_034, v_036) must be true & partial v_025 false! 34="
+                                + r7_34.superReady + " 36=" + r7_36.superReady + " 25=" + r7_25.superReady);
             }
         } finally {
             pyla.close();

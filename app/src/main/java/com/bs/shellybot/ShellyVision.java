@@ -1679,7 +1679,12 @@ public final class ShellyVision {
                     }
                     if (r > 220 && g > 195 && b < 135 && (r - b) > 95) auxA++;
                     if (r > 175 && g > 195 && b > 205) auxB++;
-                    if (b > 75 && b < 165 && g > 55 && g < 140 && r < 85 && (b - r) > 25 && luma < 120) darkCore++;
+                    // Count dark steel-blue uncharged core ONLY inside the Super button center (ignores teal bushes behind corners!)
+                    if (b > 75 && b < 165 && g > 55 && g < 140 && r < 85 && (b - r) > 25 && luma < 120
+                            && x >= (int) (w * 0.685f) && x <= (int) (w * 0.725f)
+                            && y >= (int) (h * 0.71f) && y <= (int) (h * 0.78f)) {
+                        darkCore++;
+                    }
                 } else if (kind == 2) {
                     // Ready Hypercharge: EITHER steady full electric-purple fill (>=22 hits, rejecting 40-95% thin arcs <=10)
                     // OR pulsing bright lavender-white ready halo (auxA>=34 && auxB>=15)!
@@ -1703,7 +1708,7 @@ public final class ShellyVision {
             }
         }
         if (kind == 1) {
-            boolean ready = darkCore <= 12 && (hits >= 16 || auxA >= 16 || (auxA >= 8 && auxB >= 4));
+            boolean ready = darkCore <= 3 && (hits >= 16 || auxA >= 16 || (auxA >= 8 && auxB >= 4));
             if (ready) {
                 obs.superReady = true;
                 obs.liveSuperX = hits > 0 ? ((sumX / (float) hits) / w) : ((nx0 + nx1) * 0.5f);
