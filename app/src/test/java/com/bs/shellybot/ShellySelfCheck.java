@@ -23,7 +23,7 @@ public final class ShellySelfCheck {
         testMultiThemeBushAndInBushDetection();
         testTextMapAndAStar();
         testPylaOnnxNeuralEngineOnRealFrames();
-        System.out.println("ALL SHELLY v5.5 60Hz CONTINUOUS JOYSTICK + XNNPACK SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v5.6 BOT-VISION SCREEN + BLINDNESS-GUARD SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -711,7 +711,13 @@ public final class ShellySelfCheck {
                 int[] px106Small = loadScaledArgb(v106, 320, 144);
                 ShellyVision.Observation o106 = new ShellyVision().analyze(px106Small, 320, 144, cfg);
                 assertTrue(!o106.inBush, "v_106: green player foot ring on open floor must NOT report inBush=true!");
+                assertTrue(!ShellyVision.isBotVisionOverlayBlindingCapture(px106Small, 320, 144),
+                        "v_106: real dark-purple Brawl Stars arena must NOT trigger Bot-Vision self-blindness guard!");
             }
+            int[] opaqueBg = new int[320 * 144];
+            Arrays.fill(opaqueBg, 0xFF0B0A14);
+            assertTrue(ShellyVision.isBotVisionOverlayBlindingCapture(opaqueBg, 320, 144),
+                    "Solid Bot-Vision background (0xFF0B0A14) MUST trigger self-blindness guard!");
 
             // 4. Dropped green Power Cube pickup: Shelly walks straight to cube without wasting ammo!
             ShellyVision.Observation cubeObs = new ShellyVision.Observation();

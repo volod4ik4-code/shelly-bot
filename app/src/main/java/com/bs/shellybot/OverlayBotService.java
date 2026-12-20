@@ -92,6 +92,8 @@ public class OverlayBotService extends Service {
     private long hzWindowStartMs = 0L;
     private int hzTickCount = 0;
     private int measuredLoopHz = 60;
+    private int blindOverlayTicks = 0;
+    private CheckBox hideGameSwitch;
 
     private final ShellyVision vision = new ShellyVision();
     private final PylaOnnxDetector pylaDetector = new PylaOnnxDetector();
@@ -427,8 +429,8 @@ public class OverlayBotService extends Service {
         boolean allowedOnScreen = !cfg.onlyShowInGame || BotAccessibilityService.isGameInForeground();
         BotAccessibilityService acc = BotAccessibilityService.getInstance();
 
-        boolean wantPassiveRadar = !cfg.botEnabled && cfg.showRadar && mediaProjection != null
-                && allowedOnScreen && !menuExpanded;
+        boolean wantPassiveRadar = !cfg.botEnabled && (cfg.showRadar || cfg.hideGameBotView)
+                && mediaProjection != null && allowedOnScreen && !menuExpanded;
 
         if ((!cfg.botEnabled && !wantPassiveRadar) || !allowedOnScreen || menuExpanded) {
             if (acc != null) {
@@ -475,6 +477,23 @@ public class OverlayBotService extends Service {
         if (mediaProjection != null) {
             ensureCaptureSurface(realW, realH, dpi);
             if (readLatestFrame()) {
+                // Auto-safety: if user chose "Whole screen" instead of "Single app -> Brawl Stars",
+                // our opaque Bot-Vision screen would blind MediaProjection — detect & disable it automatically!
+                if (cfg.hideGameBotView && ShellyVision.isBotVisionOverlayBlindingCapture(frameBuffer, capW, capH)) {
+                    blindOverlayTicks++;
+                    if (blindOverlayTicks >= 3) {
+                        cfg.hideGameBotView = false;
+                        cfg.save(this);
+                        blindOverlayTicks = 0;
+                        if (hideGameSwitch != null) hideGameSwitch.setChecked(false);
+                        syncRadarOverlay();
+                        Toast.makeText(this,
+                                "Обери «Один додаток → Brawl Stars» у дозволі екрана, щоб ховати гру без осліплення бота!",
+                                Toast.LENGTH_LONG).show();
+                    }
+                } else {
+                    blindOverlayTicks = 0;
+                }
                 pylaDetector.submitFrameAsync(frameBuffer, capW, capH, now);
                 downsample2x(frameBuffer, capW, capH, smallFrameBuffer, smallCapW, smallCapH);
                 obs = vision.analyze(smallFrameBuffer, smallCapW, smallCapH, cfg);
@@ -611,7 +630,7 @@ public class OverlayBotService extends Service {
 
     private void syncRadarOverlay() {
         BotConfig cfg = BotConfig.get();
-        boolean wantRadar = cfg.showRadar && canDrawOverlays()
+        boolean wantRadar = (cfg.showRadar || cfg.hideGameBotView) && canDrawOverlays()
                 && (!cfg.onlyShowInGame || BotAccessibilityService.isGameInForeground());
         if (wantRadar && radarView == null && windowManager != null) {
             int overlayType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -926,6 +945,23 @@ public class OverlayBotService extends Service {
                         syncRadarOverlay();
                     }
                 }));
+
+        hideGameSwitch = makeSwitch("🕶 Сховати гру (Екран зору бота)", cfg.hideGameBotView,
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        cfg.hideGameBotView = checked;
+                        blindOverlayTicks = 0;
+                        cfg.save(OverlayBotService.this);
+                        syncRadarOverlay();
+                        if (checked) {
+                            Toast.makeText(OverlayBotService.this,
+                                    "Режим «Очима бота» увімкнено (для гри обери «Один додаток → Brawl Stars»)",
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+        body.addView(hideGameSwitch);
 
         body.addView(makeSwitch("🗺 Показувати текстову ASCII-карту", cfg.showAsciiMap,
                 new CompoundButton.OnCheckedChangeListener() {

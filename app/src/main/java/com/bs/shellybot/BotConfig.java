@@ -33,6 +33,7 @@ public final class BotConfig {
     public volatile boolean autoPlayAgain = true;
     public volatile boolean showRadar = false;
     public volatile boolean showAsciiMap = true;
+    public volatile boolean hideGameBotView = false;
     public volatile boolean highDodge = true;
     public volatile boolean aimSwipe = true;
     public volatile boolean onlyShowInGame = false;
@@ -137,6 +138,7 @@ public final class BotConfig {
         autoPlayAgain = sp.getBoolean("autoPlayAgain_v2", true);
         showRadar = sp.getBoolean("showRadar", false);
         showAsciiMap = sp.getBoolean("showAsciiMap", true);
+        hideGameBotView = sp.getBoolean("hideGameBotView", false);
         highDodge = sp.getBoolean("highDodge", true);
         aimSwipe = sp.getBoolean("aimSwipe", true);
         onlyShowInGame = sp.getBoolean("onlyShowInGame", false);
@@ -162,6 +164,7 @@ public final class BotConfig {
                 .putBoolean("autoPlayAgain_v2", autoPlayAgain)
                 .putBoolean("showRadar", showRadar)
                 .putBoolean("showAsciiMap", showAsciiMap)
+                .putBoolean("hideGameBotView", hideGameBotView)
                 .putBoolean("highDodge", highDodge)
                 .putBoolean("aimSwipe", aimSwipe)
                 .putBoolean("onlyShowInGame", onlyShowInGame)

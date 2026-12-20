@@ -1063,6 +1063,33 @@ public final class ShellyVision {
         obs.inBush = nearBushHits >= 3 || (ringTotal > 0 && (ringHits / (float) ringTotal) >= 0.42f);
     }
 
+    /**
+     * Detects when MediaProjection is capturing our own opaque Bot-Vision overlay (0xFF0B0A14)
+     * because the user picked "Whole Screen" instead of "Single App -> Brawl Stars".
+     */
+    public static boolean isBotVisionOverlayBlindingCapture(int[] argb, int w, int h) {
+        if (argb == null || w < 32 || h < 32 || argb.length < w * h) return false;
+        int bgHits = 0;
+        int total = 0;
+        int stepX = Math.max(2, w / 24);
+        int stepY = Math.max(2, h / 14);
+        for (int y = h / 6; y < (h * 5) / 6; y += stepY) {
+            int row = y * w;
+            for (int x = w / 6; x < (w * 5) / 6; x += stepX) {
+                total++;
+                int c = argb[row + x];
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                // Match BOT_VISION_BG_COLOR (11, 10, 20) OR solid black FLAG_SECURE occlusion
+                if (r <= 24 && g <= 22 && b <= 34) {
+                    bgHits++;
+                }
+            }
+        }
+        return total > 0 && (bgHits / (float) total) >= 0.58f;
+    }
+
     private static boolean isNearPoisonGasCell(TextMapEngine.SceneText st, int gx, int gy) {
         for (int dy = -1; dy <= 1; dy++) {
             for (int dx = -1; dx <= 1; dx++) {

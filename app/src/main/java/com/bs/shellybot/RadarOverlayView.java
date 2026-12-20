@@ -16,7 +16,11 @@ import android.view.View;
  */
 public final class RadarOverlayView extends View {
 
+    public static final int BOT_VISION_BG_COLOR = 0xFF0B0A14;
+
     private final Paint selfPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint botBgPaint = new Paint();
+    private final Paint floorGridPaint = new Paint();
     private final Paint outerConePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint killZonePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pathPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -56,6 +60,13 @@ public final class RadarOverlayView extends View {
         selfPaint.setStyle(Paint.Style.STROKE);
         selfPaint.setStrokeWidth(2.6f);
         selfPaint.setColor(0xDD80E5FF);
+
+        botBgPaint.setStyle(Paint.Style.FILL);
+        botBgPaint.setColor(BOT_VISION_BG_COLOR);
+
+        floorGridPaint.setStyle(Paint.Style.STROKE);
+        floorGridPaint.setStrokeWidth(1.0f);
+        floorGridPaint.setColor(0xFF1C1A2E);
 
         outerConePaint.setStyle(Paint.Style.STROKE);
         outerConePaint.setStrokeWidth(1.4f);
@@ -170,6 +181,12 @@ public final class RadarOverlayView extends View {
         canvas.save();
         canvas.translate(offX, offY);
 
+        boolean solidBotView = cfg.hideGameBotView;
+        if (solidBotView) {
+            // Completely hide Brawl Stars and render a crisp 2D top-down schematic of everything the bot perceives!
+            canvas.drawRect(0f, 0f, w, h, botBgPaint);
+        }
+
         float sx = o.selfX * w;
         float sy = o.selfY * h;
 
@@ -181,13 +198,29 @@ public final class RadarOverlayView extends View {
         if (o.scene != null && o.scene.calibrated) {
             float halfCellW = ((TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0) * w) / (TextMapEngine.GW * 2f) - 1.5f;
             float halfCellH = ((TextMapEngine.MAP_Y1 - TextMapEngine.MAP_Y0) * h) / (TextMapEngine.GH * 2f) - 1.5f;
+            if (solidBotView) {
+                wallFillPaint.setColor(0xCC5E35B1);
+                bushFillPaint.setColor(0xAA00897B);
+                waterFillPaint.setColor(0xBB0277BD);
+                gasFillPaint.setColor(0xBB8E24AA);
+            } else {
+                wallFillPaint.setColor(0x3E9C64FF);
+                bushFillPaint.setColor(0x2E00D8FF);
+                waterFillPaint.setColor(0x3640C4FF);
+                gasFillPaint.setColor(0x34E040FB);
+            }
             for (int gy = 0; gy < TextMapEngine.GH; gy++) {
                 float cy = o.scene.cellCenterNy(gy) * h;
                 int rowOff = gy * TextMapEngine.GW;
                 for (int gx = 0; gx < TextMapEngine.GW; gx++) {
                     char ch = o.scene.grid[rowOff + gx];
-                    if (ch == '.' || ch == '@') continue;
                     float cx = o.scene.cellCenterNx(gx) * w;
+                    if (ch == '.' || ch == '@') {
+                        if (solidBotView) {
+                            canvas.drawRect(cx - halfCellW, cy - halfCellH, cx + halfCellW, cy + halfCellH, floorGridPaint);
+                        }
+                        continue;
+                    }
                     // Skip drawing markers inside our own left telemetry box
                     if (cfg.radarHudNx0 >= 0f && cx >= cfg.radarHudNx0 * w && cx <= cfg.radarHudNx1 * w
                             && cy >= cfg.radarHudNy0 * h && cy <= cfg.radarHudNy1 * h) {
@@ -335,6 +368,10 @@ public final class RadarOverlayView extends View {
                 w * 0.50f - 140f, Math.max(48f, h * 0.145f), 0xFFF3E5F5);
 
         drawTelemetryPanel(canvas, w, h, cfg, o, d, wallCells, bushCells, waterCells, gasCells);
+        if (solidBotView) {
+            drawTag(canvas, "🕶 ОЧИМА БОТА | 🟣 Стіна  💠 Кущ  🔵 Вода  🟪 Яд  🎯 Ворог  📦 Банка  🟢 Куб",
+                    w * 0.50f - 310f, h - 18f, 0xFFCFD8DC);
+        }
         canvas.restore();
     }
 
