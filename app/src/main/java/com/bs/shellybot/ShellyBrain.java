@@ -15,6 +15,7 @@ public final class ShellyBrain {
         public boolean active;
         public boolean longHoldMove;
         public boolean closeCombatMove;
+        public boolean afkMicroNudge;
         public float moveX;
         public float moveY;
 
@@ -160,7 +161,16 @@ public final class ShellyBrain {
         boolean boxStickySpam = allowBoxFarm && !enemyInRadar && !obs.inPoisonGas && nowMs < boxStickUntilMs;
         boolean spammingCloseBox = boxVisibleClose || boxStickySpam;
 
-        if (commandedMoveLastTick && !spammingCloseBox) {
+        if (obs.inBush && (cfg.mode == BotConfig.Mode.AFK || cfg.mode == BotConfig.Mode.AMBUSH)) {
+            bushHoldUntilMs = nowMs + 1400L;
+            unstuckUntilMs = 0L;
+        }
+        boolean sittingInBush = (cfg.mode == BotConfig.Mode.AFK || cfg.mode == BotConfig.Mode.AMBUSH)
+                && (obs.inBush || nowMs < bushHoldUntilMs)
+                && !obs.inPoisonGas
+                && (!obs.hasEnemy || obs.enemyRange > 0.62f);
+
+        if (commandedMoveLastTick && !spammingCloseBox && !sittingInBush) {
             boolean actuallyMoved = obs.cameraMoved || selfShift >= 0.018f || obs.arenaMotion >= 12.0f;
             if (!actuallyMoved) {
                 stuckTicks++;
@@ -210,8 +220,7 @@ public final class ShellyBrain {
         float my;
         String stateLabel;
 
-        if (obs.hasThreat && !spammingCloseBox
-                && !(cfg.mode == BotConfig.Mode.AFK && obs.inBush && (!obs.hasEnemy || obs.enemyRange > 0.70f))) {
+        if (obs.hasThreat && !spammingCloseBox && !sittingInBush) {
             float tpx = obs.threatDx * aspect;
             float tpy = obs.threatDy;
             if (nowMs > dodgeLockUntilMs) {
@@ -262,7 +271,7 @@ public final class ShellyBrain {
 
         // 1. Impassable blue water & green acid river shoreline sliding (deflects tangentially instead of ping-ponging!)
         double watMag = Math.hypot(obs.waterPushX, obs.waterPushY);
-        if (!spammingCloseBox && !obs.inPoisonGas && watMag > 0.06f) {
+        if (!spammingCloseBox && !sittingInBush && !obs.inPoisonGas && watMag > 0.06f) {
             float wx = obs.waterPushX * aspect;
             float wy = obs.waterPushY;
             float wLen = Math.max(0.001f, (float) Math.hypot(wx, wy));
@@ -290,21 +299,22 @@ public final class ShellyBrain {
             }
         }
 
-        // 2. Poison gas escape (urgent gas overrides everything; mild distant gas ignored while finishing a close box)
+        // 2. Poison gas escape (urgent gas overrides everything; mild distant gas ignored while finishing a box or sitting in bush)
         double hazMag = Math.hypot(obs.hazardPushX, obs.hazardPushY);
-        if (obs.inPoisonGas || hazMag > 0.45f) {
+        if (obs.inPoisonGas || hazMag > (sittingInBush ? 0.58f : 0.45f)) {
             mx = (obs.hazardPushX * aspect) * 1.65f + mx * 0.20f;
             my = obs.hazardPushY * 1.65f + my * 0.20f;
             d.longHoldMove = true;
+            d.afkMicroNudge = false;
             stateLabel = "Вихід із газу!";
-        } else if (!spammingCloseBox && hazMag > 0.08f) {
+        } else if (!spammingCloseBox && !sittingInBush && hazMag > 0.08f) {
             mx = mx * 0.65f + (obs.hazardPushX * aspect) * 0.95f;
             my = my * 0.65f + obs.hazardPushY * 0.95f;
             if (!obs.hasEnemy && !obs.hasPowerBox) stateLabel = "Обхід газу";
         }
 
-        // 3. Locked wall/water unstuck heading (breaks out of corners & walls even with enemy/box behind wall!)
-        if (nowMs < unstuckUntilMs && !obs.inPoisonGas && !spammingCloseBox) {
+        // 3. Locked wall/water unstuck heading (breaks out of corners & walls; never drags AFK/Ambush out of a bush!)
+        if (nowMs < unstuckUntilMs && !obs.inPoisonGas && !spammingCloseBox && !sittingInBush) {
             mx = unstuckHeadingX;
             my = unstuckHeadingY;
             d.longHoldMove = false;
@@ -324,7 +334,7 @@ public final class ShellyBrain {
             commandedMoveLastTick = false;
         }
 
-        d.closeCombatMove = obs.hasEnemy && obs.enemyRange <= 0.55f;
+        d.closeCombatMove = d.closeCombatMove || (obs.hasEnemy && obs.enemyRange <= 0.55f);
         evaluateShellyDamageCurveFire(obs, cfg, aspect, hyperActive, gadgetActive, spammingCloseBox, nowMs, d);
 
         if (d.tapHyper) {
@@ -469,10 +479,7 @@ public final class ShellyBrain {
                 }
             }
         }
-        // Main AFK rule: sit quietly inside bush (with 1200ms hold hysteresis + 11s anti-AFK-kick nudge)
-        if (obs.inBush) {
-            bushHoldUntilMs = nowMs + 1200L;
-        }
+        // Main AFK rule: sit quietly inside bush (with 1400ms hold hysteresis + tiny 75ms anti-AFK-kick micro-nudge)
         if (obs.inBush || nowMs < bushHoldUntilMs) {
             if (lastAfkNudgeMs == 0L) {
                 lastAfkNudgeMs = nowMs;
@@ -480,9 +487,10 @@ public final class ShellyBrain {
             if ((nowMs - lastAfkNudgeMs) >= 11000L) {
                 lastAfkNudgeMs = nowMs;
                 afkNudgeSign = -afkNudgeSign;
-                out.moveX = 0.25f * afkNudgeSign;
+                out.moveX = (float) afkNudgeSign;
                 out.moveY = 0f;
                 out.longHoldMove = false;
+                out.afkMicroNudge = true;
                 return "😴 АФК (анти-кік)";
             }
             out.moveX = 0f;
@@ -494,10 +502,22 @@ public final class ShellyBrain {
         if (obs.hasBush) {
             out.moveX = obs.bushDx * aspect;
             out.moveY = obs.bushDy;
-            out.longHoldMove = true;
+            // Short controlled steps into bush so Shelly never overshoots out the far side!
+            out.longHoldMove = false;
+            out.closeCombatMove = obs.bushRange < 0.50f;
             return "Шукаю кущі (АФК)";
         }
+        // If no bush visible and near map edge, walk straight toward map interior where Showdown bushes actually spawn!
+        float offX = 0.50f - obs.selfX;
+        float offY = 0.50f - obs.selfY;
+        if (Math.abs(offX) > 0.045f || Math.abs(offY) > 0.045f) {
+            out.moveX = offX * aspect;
+            out.moveY = offY;
+            out.longHoldMove = false;
+            return "До центру (АФК)";
+        }
         setCommittedMapRoam(obs, aspect, nowMs, out);
+        out.longHoldMove = false;
         return "Пошук кущів (АФК)";
     }
 

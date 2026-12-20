@@ -133,15 +133,15 @@ public class BotAccessibilityService extends AccessibilityService {
 
         GestureDescription.Builder builder = new GestureDescription.Builder();
 
-        // Snappy 210ms hold in point-blank combat so Shelly fires every ~225ms while dodging;
-        // 270ms agile hold for dodging/unstuck; 460ms steady hold for smooth open-map roaming
-        long moveDur = d.closeCombatMove ? 210L : (d.longHoldMove ? 460L : 270L);
-        int rimLoops = d.closeCombatMove ? 10 : (d.longHoldMove ? 20 : 12);
+        // Tiny 75ms micro-nudge inside bush to reset AFK timer without stepping out;
+        // 210ms snappy hold in point-blank combat; 270ms agile hold; 460ms steady roam
+        long moveDur = d.afkMicroNudge ? 75L : (d.closeCombatMove ? 210L : (d.longHoldMove ? 460L : 270L));
+        int rimLoops = d.afkMicroNudge ? 2 : (d.closeCombatMove ? 10 : (d.longHoldMove ? 20 : 12));
 
         if (wantMove) {
             float cx = clamp(cfg.moveX * w, 24f, w - 24f);
             float cy = clamp(cfg.moveY * h, 24f, h - 24f);
-            float rad = cfg.moveRadiusH * h;
+            float rad = cfg.moveRadiusH * h * (d.afkMicroNudge ? 0.35f : 1.0f);
             float tx = clamp(cx + d.moveX * rad, 18f, w - 18f);
             float ty = clamp(cy + d.moveY * rad, 18f, h - 18f);
 

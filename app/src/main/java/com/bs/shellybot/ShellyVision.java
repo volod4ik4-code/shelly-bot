@@ -68,6 +68,7 @@ public final class ShellyVision {
         public float bushY;
         public float bushDx;
         public float bushDy;
+        public float bushRange = 9.0f;
 
         public float hazardPushX;
         public float hazardPushY;
@@ -293,7 +294,8 @@ public final class ShellyVision {
                         && (g - r) > 42 && (g - b) > 52;
                 boolean isBorderGas = !isAcidRiver
                         && (nx < 0.16f || nx > 0.84f || ny < 0.18f || ny > 0.84f)
-                        && g > 188 && r > 98 && r < 198 && b < 165 && (g - b) > 55;
+                        && g > 198 && r > 112 && r < 198 && b > 95 && b < 175
+                        && (g - r) > 38 && (g - b) > 48;
 
                 if ((isPastelGas || isBorderGas) && range < 1.25f) {
                     float wgt = (1.30f - range) * 0.80f;
@@ -707,13 +709,20 @@ public final class ShellyVision {
 
     private void resolveBushClusterAndInBush(int[] argb, int width, int height,
                                              int stepX, int stepY, int nearBushHits, Observation obs) {
-        // 1. Find nearest real bush CLUSTER (>=1 adjacent bush neighbor) and aim at its 3x3 center
+        // 1. Find nearest IN-BOUNDS real bush CLUSTER (>=1 adjacent bush neighbor) and aim at its 3x3 center.
+        // Excludes decorative out-of-bounds border trees/grass beyond the arena fence when camera clamps at map edges!
+        float minBushNx = obs.selfX < 0.43f ? Math.max(0.12f, obs.selfX - 0.08f) : 0.12f;
+        float maxBushNx = obs.selfX > 0.57f ? Math.min(0.88f, obs.selfX + 0.08f) : 0.88f;
+        float minBushNy = obs.selfY < 0.42f ? Math.max(0.14f, obs.selfY - 0.08f) : 0.14f;
+        float maxBushNy = obs.selfY > 0.58f ? Math.min(0.86f, obs.selfY + 0.08f) : 0.86f;
+
         float bestDist = 9f;
         int bestGx = -1;
         int bestGy = -1;
         for (int gy = 1; gy < GRID_H - 1; gy++) {
             int py = Math.min(height - 1, gy * stepY + stepY / 2);
             float ny = py / (float) height;
+            if (ny < minBushNy || ny > maxBushNy) continue;
             for (int gx = 1; gx < GRID_W - 1; gx++) {
                 int idx = gy * GRID_W + gx;
                 if (!bushGrid[idx]) continue;
@@ -722,6 +731,7 @@ public final class ShellyVision {
                 if (neighbors < 1) continue;
                 int px = Math.min(width - 1, gx * stepX + stepX / 2);
                 float nx = px / (float) width;
+                if (nx < minBushNx || nx > maxBushNx) continue;
                 float dx = nx - obs.selfX;
                 float dy = ny - obs.selfY;
                 float range = computeShellyRange(dx, dy);
@@ -744,8 +754,11 @@ public final class ShellyVision {
                     if (gx < 0 || gx >= GRID_W || !bushGrid[gy * GRID_W + gx]) continue;
                     int px = Math.min(width - 1, gx * stepX + stepX / 2);
                     int py = Math.min(height - 1, gy * stepY + stepY / 2);
-                    sumX += px / (float) width;
-                    sumY += py / (float) height;
+                    float nx = px / (float) width;
+                    float ny = py / (float) height;
+                    if (nx < minBushNx || nx > maxBushNx || ny < minBushNy || ny > maxBushNy) continue;
+                    sumX += nx;
+                    sumY += ny;
                     cnt++;
                 }
             }
@@ -755,6 +768,7 @@ public final class ShellyVision {
                 obs.bushY = sumY / cnt;
                 obs.bushDx = obs.bushX - obs.selfX;
                 obs.bushDy = obs.bushY - obs.selfY;
+                obs.bushRange = computeShellyRange(obs.bushDx, obs.bushDy);
             }
         }
 

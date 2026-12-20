@@ -21,7 +21,7 @@ public final class ShellySelfCheck {
         testSecondVideoAndAfkMode();
         testPointBlankRapidFireBoxSpamAndObstacleAvoidance();
         testMultiThemeBushAndInBushDetection();
-        System.out.println("ALL SHELLY v2.4 SHOWDOWN PRO SELF-CHECKS PASSED");
+        System.out.println("ALL SHELLY v2.5 SHOWDOWN PRO SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -445,6 +445,38 @@ public final class ShellySelfCheck {
             ShellyVision.Observation o06 = analyzeImageFile(new ShellyVision(), f06, cfg);
             assertTrue(o06.hasBush && !o06.inBush, "f_006: teal Showdown bush must be detected (not inBush yet)!");
         }
+
+        // 4. Out-of-bounds decorative green trees beyond left map fence (when Shelly near left edge selfX=0.34) MUST BE IGNORED!
+        int[] edgeTrees = new int[w * h];
+        Arrays.fill(edgeTrees, 0xFF422C4E);
+        fillRect(edgeTrees, w, h, 0.32f, 0.40f, 0.36f, 0.42f, 0xFF59FF39); // Shelly near left map border -> selfX~0.34
+        fillRect(edgeTrees, w, h, 0.04f, 0.16f, 0.18f, 0.42f, 0xFF33BD32); // decorative green trees outside fence!
+        ShellyVision.Observation oEdge = new ShellyVision().analyze(edgeTrees, w, h, cfg);
+        assertTrue(!oEdge.hasBush, "Out-of-bounds green trees past left fence must NOT be targeted as bush; got bx=" + oEdge.bushX);
+
+        // 5. AFK mode: near edge with no bush -> walks inward toward center; once in bush -> ignores water, mild gas, & distant threats!
+        BotConfig afkCfg = new BotConfig();
+        afkCfg.botEnabled = true;
+        afkCfg.mode = BotConfig.Mode.AFK;
+        ShellyBrain afk = new ShellyBrain();
+        ShellyVision.Observation edgeNoBush = new ShellyVision.Observation();
+        edgeNoBush.inMatch = true;
+        edgeNoBush.selfX = 0.34f;
+        edgeNoBush.selfY = 0.50f;
+        ShellyBrain.Decision dInward = afk.decide(edgeNoBush, afkCfg, 2.22f, 1000L);
+        assertTrue(dInward.moveX > 0.7f, "AFK near left border without bush must walk INWARD to center, got moveX=" + dInward.moveX);
+
+        ShellyVision.Observation inBushNoisy = new ShellyVision.Observation();
+        inBushNoisy.inMatch = true;
+        inBushNoisy.inBush = true;
+        inBushNoisy.waterPushX = 0.65f; // water pond right next to bush
+        inBushNoisy.hazardPushX = 0.32f; // distant gas on far edge
+        inBushNoisy.hasThreat = true;
+        inBushNoisy.threatDx = 0.15f;
+        ShellyBrain.Decision dStay = afk.decide(inBushNoisy, afkCfg, 2.22f, 2000L);
+        assertTrue(dStay.moveX == 0f && dStay.moveY == 0f,
+                "AFK inside bush must NOT be dragged out by nearby water, mild distant gas, or stray threat; move=("
+                        + dStay.moveX + "," + dStay.moveY + ") st=" + dStay.status);
     }
 
     private static ShellyVision.Observation analyzeImageFile(ShellyVision vision, File file, BotConfig cfg) throws Exception {
