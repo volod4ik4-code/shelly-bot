@@ -110,7 +110,10 @@ public final class RadarOverlayView extends View {
                 float boxW = TextMapEngine.GW * 9.2f + 16f;
                 float boxH = TextMapEngine.GH * lineH + 28f;
                 canvas.drawRoundRect(boxX, boxY, boxX + boxW, boxY + boxH, 10f, 10f, asciiBgPaint);
-                canvas.drawText("TEXT MAP (# стіна ~ вода * кущ @ ти)", boxX + 8f, boxY + 16f, asciiTextPaint);
+                String hdr = o.pylaAiActive
+                        ? ("PylaAI ONNX " + o.pylaInferMs + "ms (# стіна ~ вода * кущ @ ти)")
+                        : "TEXT MAP (# стіна ~ вода * кущ @ ти)";
+                canvas.drawText(hdr, boxX + 8f, boxY + 16f, asciiTextPaint);
                 for (int gy = 0; gy < TextMapEngine.GH; gy++) {
                     String row = new String(o.scene.grid, gy * TextMapEngine.GW, TextMapEngine.GW);
                     canvas.drawText(row, boxX + 8f, boxY + 32f + gy * lineH, asciiTextPaint);

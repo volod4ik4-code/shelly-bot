@@ -1,0 +1,479 @@
+package com.bs.shellybot;
+
+import android.content.Context;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.FloatBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import ai.onnxruntime.OnnxTensor;
+import ai.onnxruntime.OrtEnvironment;
+import ai.onnxruntime.OrtSession;
+
+/**
+ * On-device PylaAI ONNX Runtime neural vision engine (CC BY-NC 4.0 models from PylaAI/PylaAI):
+ * - mainInGameModel.onnx (YOLO26 pose, 640x384): player + enemy + spawnable with exact ground foot keypoint
+ * - tileDetector.onnx (YOLO26 semantic, 832x480): 15-class terrain segmentation (ground, wall, bush, water, out_of_bounds, gas)
+ */
+public final class PylaOnnxDetector {
+
+    private static final int ENT_W = 640;
+    private static final int ENT_H = 384;
+    private static final int TILE_W = 832;
+    private static final int TILE_H = 480;
+    private static final float ENT_CONF_PLAYER = 0.42f;
+    private static final float ENT_CONF_ENEMY = 0.42f;
+    private static final float PAD_VAL = 114f / 255f;
+
+    public static final class PylaResult {
+        public boolean hasPlayer;
+        public float playerX = 0.50f;
+        public float playerY = 0.50f;
+        public float playerConf;
+
+        public boolean hasEnemy;
+        public float enemyX;
+        public float enemyY;
+        public float enemyConf;
+
+        public boolean hasTileMap;
+        public final char[] grid = new char[TextMapEngine.GW * TextMapEngine.GH];
+        public boolean playerInBush;
+        public boolean hasBush;
+        public float bushX;
+        public float bushY;
+        public boolean inPoisonGas;
+        public float gasPushX;
+        public float gasPushY;
+
+        public long timestampMs;
+        public int lastInferMs;
+    }
+
+    private OrtEnvironment env;
+    private OrtSession entitySession;
+    private OrtSession tileSession;
+
+    private volatile boolean ready = false;
+    private volatile boolean closed = false;
+    private volatile String statusText = "Завантаження PylaAI...";
+    private volatile PylaResult latestResult = null;
+
+    private final AtomicBoolean workerBusy = new AtomicBoolean(false);
+    private ExecutorService workerExec;
+    private long lastTileRunMs = 0L;
+    private byte[] cachedTileClassIds = null;
+    private final float[] cachedTileMeta = new float[5];
+
+    // Pre-allocated input tensor buffers (reused on single worker thread -> zero GC churn!)
+    private final float[] entInputBuf = new float[3 * ENT_H * ENT_W];
+    private final float[] tileInputBuf = new float[3 * TILE_H * TILE_W];
+    private int[] workerFrameCopy = null;
+
+    public boolean isReady() {
+        return ready && !closed;
+    }
+
+    public String getStatusText() {
+        return statusText;
+    }
+
+    public PylaResult getLatestFreshResult(long nowMs) {
+        PylaResult r = latestResult;
+        if (r == null) return null;
+        if (nowMs - r.timestampMs > 1200L) return null;
+        return r;
+    }
+
+    public void initAsync(final Context ctx) {
+        if (ctx == null || ready || closed) return;
+        final Context appCtx = ctx.getApplicationContext();
+        workerExec = Executors.newSingleThreadExecutor();
+        workerExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    statusText = "Копіювання PylaAI моделей...";
+                    File dir = new File(appCtx.getFilesDir(), "pyla_models");
+                    if (!dir.exists()) dir.mkdirs();
+                    File entFile = extractAssetIfNeeded(appCtx, "models/mainInGameModel.onnx", new File(dir, "mainInGameModel.onnx"));
+                    File tileFile = extractAssetIfNeeded(appCtx, "models/tileDetector.onnx", new File(dir, "tileDetector.onnx"));
+                    statusText = "Ініціалізація PylaAI ONNX...";
+                    initFromFiles(entFile, tileFile);
+                } catch (Throwable t) {
+                    statusText = "PylaAI fallback: " + t.getClass().getSimpleName();
+                    ready = false;
+                }
+            }
+        });
+    }
+
+    public void initFromFiles(File entFile, File tileFile) throws Exception {
+        if (entFile == null || !entFile.exists() || tileFile == null || !tileFile.exists()) {
+            throw new IllegalStateException("PylaAI ONNX models missing");
+        }
+        env = OrtEnvironment.getEnvironment();
+        OrtSession.SessionOptions opts = new OrtSession.SessionOptions();
+        int threads = Math.min(4, Math.max(2, Runtime.getRuntime().availableProcessors() / 2));
+        opts.setIntraOpNumThreads(threads);
+        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+
+        entitySession = env.createSession(entFile.getAbsolutePath(), opts);
+        tileSession = env.createSession(tileFile.getAbsolutePath(), opts);
+        ready = true;
+        statusText = "PylaAI ONNX (" + threads + "T)";
+    }
+
+    public void submitFrameAsync(int[] argb, final int w, final int h, final long nowMs) {
+        if (!ready || closed || workerExec == null || argb == null || w < 32 || h < 32) return;
+        if (!workerBusy.compareAndSet(false, true)) {
+            return; // drop frame instead of queuing stale lag
+        }
+        int len = w * h;
+        if (workerFrameCopy == null || workerFrameCopy.length < len) {
+            workerFrameCopy = new int[len];
+        }
+        System.arraycopy(argb, 0, workerFrameCopy, 0, len);
+        final int[] frameRef = workerFrameCopy;
+
+        workerExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (!closed && ready) {
+                        boolean runTile = (cachedTileClassIds == null) || ((nowMs - lastTileRunMs) >= 240L);
+                        PylaResult res = runInferenceInternal(frameRef, w, h, nowMs, runTile);
+                        latestResult = res;
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    workerBusy.set(false);
+                }
+            }
+        });
+    }
+
+    public PylaResult inferSync(int[] argb, int w, int h, long nowMs) throws Exception {
+        if (!ready) throw new IllegalStateException("PylaOnnxDetector not initialized");
+        return runInferenceInternal(argb, w, h, nowMs, true);
+    }
+
+    public void close() {
+        closed = true;
+        ready = false;
+        if (workerExec != null) {
+            try { workerExec.shutdownNow(); } catch (Throwable ignored) {}
+            workerExec = null;
+        }
+        try { if (entitySession != null) entitySession.close(); } catch (Throwable ignored) {}
+        try { if (tileSession != null) tileSession.close(); } catch (Throwable ignored) {}
+        entitySession = null;
+        tileSession = null;
+    }
+
+    private PylaResult runInferenceInternal(int[] argb, int w, int h, long nowMs, boolean runTile) throws Exception {
+        long t0 = System.nanoTime();
+        PylaResult res = new PylaResult();
+        Arrays.fill(res.grid, '.');
+        res.timestampMs = nowMs;
+
+        // 1. Entity + Ground Keypoint Model (mainInGameModel.onnx: [1, 13, 5040])
+        float[] em = new float[5];
+        letterboxArgb(argb, w, h, ENT_W, ENT_H, entInputBuf, em);
+        OnnxTensor eIn = OnnxTensor.createTensor(env, FloatBuffer.wrap(entInputBuf), new long[]{1, 3, ENT_H, ENT_W});
+        OrtSession.Result eOut = null;
+        try {
+            eOut = entitySession.run(Collections.singletonMap("images", eIn));
+            float[][] ch = ((float[][][]) eOut.get(0).getValue())[0]; // [13][anchors]
+            decodeEntities(ch, em, res);
+        } finally {
+            if (eOut != null) eOut.close();
+            eIn.close();
+        }
+
+        // 2. Semantic Terrain Segmentation Model (tileDetector.onnx: [1, 480, 832] uint8 class_ids)
+        if (runTile) {
+            letterboxArgb(argb, w, h, TILE_W, TILE_H, tileInputBuf, cachedTileMeta);
+            OnnxTensor tIn = OnnxTensor.createTensor(env, FloatBuffer.wrap(tileInputBuf), new long[]{1, 3, TILE_H, TILE_W});
+            OrtSession.Result tOut = null;
+            try {
+                tOut = tileSession.run(Collections.singletonMap("images", tIn));
+                byte[][][] cids = (byte[][][]) tOut.get("class_ids").get().getValue();
+                if (cachedTileClassIds == null || cachedTileClassIds.length != TILE_H * TILE_W) {
+                    cachedTileClassIds = new byte[TILE_H * TILE_W];
+                }
+                for (int y = 0; y < TILE_H; y++) {
+                    System.arraycopy(cids[0][y], 0, cachedTileClassIds, y * TILE_W, TILE_W);
+                }
+                lastTileRunMs = nowMs;
+            } finally {
+                if (tOut != null) tOut.close();
+                tIn.close();
+            }
+        }
+
+        if (cachedTileClassIds != null) {
+            decodeTerrainMap(cachedTileClassIds, cachedTileMeta, res);
+        }
+
+        res.lastInferMs = (int) ((System.nanoTime() - t0) / 1_000_000L);
+        return res;
+    }
+
+    private static void decodeEntities(float[][] ch, float[] em, PylaResult res) {
+        int anchors = ch[0].length;
+        List<float[]> dets = new ArrayList<>();
+        for (int i = 0; i < anchors; i++) {
+            int bestCls = 0;
+            float bestScore = ch[4][i];
+            for (int c = 1; c < 6; c++) {
+                float sc = ch[4 + c][i];
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    bestCls = c;
+                }
+            }
+            // Classes: 0=player, 2=enemy, 4=enemy_spawnable
+            float thresh = (bestCls == 0) ? ENT_CONF_PLAYER : ENT_CONF_ENEMY;
+            if ((bestCls == 0 || bestCls == 2 || bestCls == 4) && bestScore >= thresh) {
+                float cx = ch[0][i];
+                float cy = ch[1][i];
+                float bw = ch[2][i];
+                float bh = ch[3][i];
+                float kx = ch[10][i];
+                float ky = ch[11][i];
+                float kc = ch[12][i];
+                dets.add(new float[]{cx - bw * 0.5f, cy - bh * 0.5f, cx + bw * 0.5f, cy + bh * 0.5f,
+                        bestScore, bestCls, kx, ky, kc});
+            }
+        }
+        Collections.sort(dets, new Comparator<float[]>() {
+            @Override
+            public int compare(float[] a, float[] b) {
+                return Float.compare(b[4], a[4]);
+            }
+        });
+
+        List<float[]> kept = new ArrayList<>();
+        for (float[] d : dets) {
+            boolean dup = false;
+            for (float[] k : kept) {
+                if (Math.round(k[5]) == Math.round(d[5]) && iou(k, d) > 0.55f) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) kept.add(d);
+        }
+
+        // First find highest-confidence player (class 0)
+        for (float[] d : kept) {
+            if (Math.round(d[5]) == 0) {
+                float fx = d[8] > 0.3f ? d[6] : 0.5f * (d[0] + d[2]);
+                float fy = d[8] > 0.3f ? d[7] : (d[1] + 0.78f * (d[3] - d[1]));
+                res.hasPlayer = true;
+                res.playerX = clamp((fx - em[1]) / em[3], 0.06f, 0.94f);
+                res.playerY = clamp((fy - em[2]) / em[4], 0.12f, 0.90f);
+                res.playerConf = d[4];
+                break;
+            }
+        }
+
+        // Find closest enemy (class 2) or enemy_spawnable (class 4) to player
+        float bestRange = 99f;
+        for (float[] d : kept) {
+            int cls = Math.round(d[5]);
+            if (cls != 2 && cls != 4) continue;
+            float fx = d[8] > 0.3f ? d[6] : 0.5f * (d[0] + d[2]);
+            float fy = d[8] > 0.3f ? d[7] : (d[1] + 0.78f * (d[3] - d[1]));
+            float nx = clamp((fx - em[1]) / em[3], 0.04f, 0.96f);
+            float ny = clamp((fy - em[2]) / em[4], 0.06f, 0.94f);
+            float r = ShellyVision.computeShellyRange(nx - res.playerX, ny - res.playerY);
+            // Slightly prefer real enemy brawlers (cls 2) over turrets/spawnables (cls 4)
+            float scoreRange = (cls == 4) ? (r + 0.12f) : r;
+            if (scoreRange < bestRange) {
+                bestRange = scoreRange;
+                res.hasEnemy = true;
+                res.enemyX = nx;
+                res.enemyY = ny;
+                res.enemyConf = d[4];
+            }
+        }
+    }
+
+    private static void decodeTerrainMap(byte[] cids, float[] tm, PylaResult res) {
+        res.hasTileMap = true;
+        float padX = tm[1];
+        float padY = tm[2];
+        float newW = tm[3];
+        float newH = tm[4];
+
+        // 1. Sample 32x14 semantic grid directly from PylaAI's 832x480 segmentation map
+        // Classes: 0=ground, 1=wall, 2=bush, 3=rope_fence, 4=water, 5=out_of_bounds,
+        //          6=indestructible_wall, 13=fragile, 14=gas
+        int nearGasHits = 0;
+        float gPushX = 0f;
+        float gPushY = 0f;
+
+        for (int gy = 0; gy < TextMapEngine.GH; gy++) {
+            float ny = TextMapEngine.MAP_Y0 + ((gy + 0.5f) / TextMapEngine.GH) * (TextMapEngine.MAP_Y1 - TextMapEngine.MAP_Y0);
+            int py = clampInt(Math.round(padY + ny * newH), 0, TILE_H - 1);
+            int rowOff = py * TILE_W;
+            for (int gx = 0; gx < TextMapEngine.GW; gx++) {
+                float nx = TextMapEngine.MAP_X0 + ((gx + 0.5f) / TextMapEngine.GW) * (TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0);
+                int px = clampInt(Math.round(padX + nx * newW), 0, TILE_W - 1);
+                int cid = cids[rowOff + px] & 0xFF;
+
+                char ch = '.';
+                if (cid == 1 || cid == 3 || cid == 5 || cid == 6 || cid == 13) {
+                    ch = '#';
+                } else if (cid == 2) {
+                    ch = '*';
+                } else if (cid == 4) {
+                    ch = '~';
+                } else if (cid == 14) {
+                    ch = 'X';
+                    float dx = nx - res.playerX;
+                    float dy = ny - res.playerY;
+                    float r = ShellyVision.computeShellyRange(dx, dy);
+                    if (r < 1.25f) {
+                        float wgt = (1.30f - r) * 0.85f;
+                        gPushX -= (dx / Math.max(0.05f, r)) * wgt;
+                        gPushY -= (dy / Math.max(0.05f, r)) * wgt;
+                        if (r < 0.45f) nearGasHits++;
+                    }
+                }
+                res.grid[gy * TextMapEngine.GW + gx] = ch;
+            }
+        }
+
+        res.inPoisonGas = nearGasHits >= 2;
+        float gMag = (float) Math.hypot(gPushX, gPushY);
+        float gMax = res.inPoisonGas ? 2.0f : 1.35f;
+        if (gMag > gMax) {
+            gPushX = (gPushX / gMag) * gMax;
+            gPushY = (gPushY / gMag) * gMax;
+        }
+        res.gasPushX = gPushX;
+        res.gasPushY = gPushY;
+
+        // 2. Check exact neural bush occupancy right at Shelly's ground foot keypoint!
+        int fpx = clampInt(Math.round(padX + res.playerX * newW), 0, TILE_W - 1);
+        int fpy = clampInt(Math.round(padY + res.playerY * newH), 0, TILE_H - 1);
+        int footBush = 0;
+        int footTot = 0;
+        for (int dy = -12; dy <= 12; dy += 6) {
+            int y = clampInt(fpy + dy, 0, TILE_H - 1);
+            int rOff = y * TILE_W;
+            for (int dx = -12; dx <= 12; dx += 6) {
+                int x = clampInt(fpx + dx, 0, TILE_W - 1);
+                footTot++;
+                if ((cids[rOff + x] & 0xFF) == 2) footBush++;
+            }
+        }
+        res.playerInBush = footTot > 0 && footBush >= 4;
+
+        // 3. Nearest neural bush cluster centroid on the 32x14 grid
+        float bestBushR = 9f;
+        for (int gy = 0; gy < TextMapEngine.GH; gy++) {
+            for (int gx = 0; gx < TextMapEngine.GW; gx++) {
+                if (res.grid[gy * TextMapEngine.GW + gx] != '*') continue;
+                float nx = TextMapEngine.MAP_X0 + ((gx + 0.5f) / TextMapEngine.GW) * (TextMapEngine.MAP_X1 - TextMapEngine.MAP_X0);
+                float ny = TextMapEngine.MAP_Y0 + ((gy + 0.5f) / TextMapEngine.GH) * (TextMapEngine.MAP_Y1 - TextMapEngine.MAP_Y0);
+                float r = ShellyVision.computeShellyRange(nx - res.playerX, ny - res.playerY);
+                if (r > 0.12f && r < bestBushR) {
+                    bestBushR = r;
+                    res.hasBush = true;
+                    res.bushX = nx;
+                    res.bushY = ny;
+                }
+            }
+        }
+    }
+
+    private static void letterboxArgb(int[] argb, int srcW, int srcH,
+                                      int inW, int inH, float[] outChw, float[] meta) {
+        float scale = Math.min(inW / (float) srcW, inH / (float) srcH);
+        int newW = Math.round(srcW * scale);
+        int newH = Math.round(srcH * scale);
+        int padX = (inW - newW) / 2;
+        int padY = (inH - newH) / 2;
+        meta[0] = scale;
+        meta[1] = padX;
+        meta[2] = padY;
+        meta[3] = newW;
+        meta[4] = newH;
+
+        int hw = inW * inH;
+        Arrays.fill(outChw, PAD_VAL);
+        float inv255 = 1f / 255f;
+        float xRatio = srcW / (float) Math.max(1, newW);
+        float yRatio = srcH / (float) Math.max(1, newH);
+
+        for (int y = 0; y < newH; y++) {
+            int sy = Math.min(srcH - 1, (int) (y * yRatio));
+            int srcRow = sy * srcW;
+            int dstRow = (y + padY) * inW + padX;
+            for (int x = 0; x < newW; x++) {
+                int sx = Math.min(srcW - 1, (int) (x * xRatio));
+                int c = argb[srcRow + sx];
+                int idx = dstRow + x;
+                outChw[idx] = ((c >> 16) & 0xFF) * inv255;
+                outChw[hw + idx] = ((c >> 8) & 0xFF) * inv255;
+                outChw[2 * hw + idx] = (c & 0xFF) * inv255;
+            }
+        }
+    }
+
+    private static File extractAssetIfNeeded(Context ctx, String assetPath, File dst) throws Exception {
+        if (dst.exists() && dst.length() > 1_000_000L) {
+            return dst;
+        }
+        InputStream in = ctx.getAssets().open(assetPath);
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
+        FileOutputStream out = new FileOutputStream(tmp);
+        try {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+        } finally {
+            try { in.close(); } catch (Throwable ignored) {}
+            try { out.close(); } catch (Throwable ignored) {}
+        }
+        if (dst.exists()) dst.delete();
+        if (!tmp.renameTo(dst)) {
+            throw new IllegalStateException("Cannot rename extracted ONNX model " + dst.getName());
+        }
+        return dst;
+    }
+
+    private static float iou(float[] a, float[] b) {
+        float x1 = Math.max(a[0], b[0]);
+        float y1 = Math.max(a[1], b[1]);
+        float x2 = Math.min(a[2], b[2]);
+        float y2 = Math.min(a[3], b[3]);
+        float inter = Math.max(0f, x2 - x1) * Math.max(0f, y2 - y1);
+        float area = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter;
+        return area > 0f ? (inter / area) : 0f;
+    }
+
+    private static int clampInt(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private static float clamp(float v, float min, float max) {
+        return Math.max(min, Math.min(max, v));
+    }
+}

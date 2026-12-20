@@ -77,6 +77,8 @@ public final class ShellyVision {
         public float arenaMotion;
         public boolean cameraMoved = true;
         public TextMapEngine.SceneText scene;
+        public boolean pylaAiActive;
+        public int pylaInferMs;
     }
 
     private final TextMapEngine textMapEngine = new TextMapEngine();
@@ -477,6 +479,100 @@ public final class ShellyVision {
         }
 
         return obs;
+    }
+
+    /**
+     * Fuses PylaAI ONNX Runtime neural outputs (player/enemy ground keypoints + 15-class semantic terrain)
+     * into Observation & TextMapEngine.SceneText, replacing heuristic color walls/enemies/bushes with ML ground truth.
+     */
+    public void applyPylaResult(Observation obs, PylaOnnxDetector.PylaResult pyla) {
+        if (obs == null || pyla == null || !obs.inMatch) {
+            return;
+        }
+        obs.pylaAiActive = true;
+        obs.pylaInferMs = pyla.lastInferMs;
+
+        if (pyla.hasPlayer) {
+            obs.selfX = pyla.playerX;
+            obs.selfY = pyla.playerY;
+            trackedSelfX = pyla.playerX;
+            trackedSelfY = pyla.playerY;
+        }
+
+        // Trust PylaAI neural entity detector for enemies (immune to skins, red damage text, low-HP bars, red pills)
+        if (pyla.hasEnemy) {
+            if (hadPrevEnemy) {
+                obs.enemyVelX = clamp(pyla.enemyX - prevEnemyX, -0.07f, 0.07f);
+                obs.enemyVelY = clamp(pyla.enemyY - prevEnemyY, -0.07f, 0.07f);
+            }
+            obs.hasEnemy = true;
+            obs.enemyX = pyla.enemyX;
+            obs.enemyY = pyla.enemyY;
+            obs.enemyDx = pyla.enemyX - obs.selfX;
+            obs.enemyDy = pyla.enemyY - obs.selfY;
+            obs.enemyRange = computeShellyRange(obs.enemyDx, obs.enemyDy);
+            prevEnemyX = pyla.enemyX;
+            prevEnemyY = pyla.enemyY;
+            hadPrevEnemy = true;
+        } else {
+            obs.hasEnemy = false;
+            obs.enemyRange = 9.0f;
+            hadPrevEnemy = false;
+        }
+
+        // Recompute crate vector relative to exact neural player position
+        if (obs.hasPowerBox) {
+            obs.boxDx = obs.boxX - obs.selfX;
+            obs.boxDy = obs.boxY - obs.selfY;
+            obs.boxRange = computeShellyRange(obs.boxDx, obs.boxDy);
+        }
+
+        if (pyla.hasTileMap) {
+            if (obs.scene == null) {
+                obs.scene = new TextMapEngine.SceneText();
+            }
+            System.arraycopy(pyla.grid, 0, obs.scene.grid, 0, obs.scene.grid.length);
+            obs.scene.calibrated = true;
+            obs.scene.selfGx = obs.scene.nxToGx(obs.selfX);
+            obs.scene.selfGy = obs.scene.nyToGy(obs.selfY);
+            obs.scene.grid[obs.scene.selfGy * TextMapEngine.GW + obs.scene.selfGx] = '@';
+
+            if (obs.hasPowerBox) {
+                int bx = obs.scene.nxToGx(obs.boxX);
+                int by = obs.scene.nyToGy(obs.boxY);
+                if (!(bx == obs.scene.selfGx && by == obs.scene.selfGy)) {
+                    obs.scene.grid[by * TextMapEngine.GW + bx] = 'B';
+                }
+                obs.scene.boxLos = TextMapEngine.hasLineOfSight(obs.scene, obs.scene.selfGx, obs.scene.selfGy, bx, by);
+            }
+            if (obs.hasEnemy) {
+                int ex = obs.scene.nxToGx(obs.enemyX);
+                int ey = obs.scene.nyToGy(obs.enemyY);
+                if (!(ex == obs.scene.selfGx && ey == obs.scene.selfGy)) {
+                    obs.scene.grid[ey * TextMapEngine.GW + ex] = 'E';
+                }
+                obs.scene.enemyLos = TextMapEngine.hasLineOfSight(obs.scene, obs.scene.selfGx, obs.scene.selfGy, ex, ey);
+            }
+
+            obs.inBush = pyla.playerInBush;
+            if (pyla.hasBush) {
+                obs.hasBush = true;
+                obs.bushX = pyla.bushX;
+                obs.bushY = pyla.bushY;
+                obs.bushDx = pyla.bushX - obs.selfX;
+                obs.bushDy = pyla.bushY - obs.selfY;
+                obs.bushRange = computeShellyRange(obs.bushDx, obs.bushDy);
+            } else {
+                obs.hasBush = false;
+                obs.bushRange = 9.0f;
+            }
+            obs.inPoisonGas = pyla.inPoisonGas;
+            obs.hazardPushX = pyla.gasPushX;
+            obs.hazardPushY = pyla.gasPushY;
+            // Water/walls are now handled directly by A* on PylaAI's neural '#' and '~' grid
+            obs.waterPushX = 0f;
+            obs.waterPushY = 0f;
+        }
     }
 
     private int scoreSelfHudCandidate(int[] argb, int w, int h, int cx, int y,

@@ -87,6 +87,7 @@ public class OverlayBotService extends Service {
     private long lastVisionFrameMs = 0L;
 
     private final ShellyVision vision = new ShellyVision();
+    private final PylaOnnxDetector pylaDetector = new PylaOnnxDetector();
     private final ShellyBrain brain = new ShellyBrain();
     private boolean loopRunning = false;
 
@@ -173,6 +174,7 @@ public class OverlayBotService extends Service {
         startForegroundSafe(false);
         setupOverlayIfPermitted();
         syncRadarOverlay();
+        pylaDetector.initAsync(this);
         loopRunning = true;
         mainHandler.postDelayed(botTickRunnable, TICK_MS);
     }
@@ -217,6 +219,7 @@ public class OverlayBotService extends Service {
             acc.releaseMovementIfHeld();
         }
         releaseProjection();
+        pylaDetector.close();
         removeRadarOverlay();
         removeOverlay();
         if (instance == this) {
@@ -426,22 +429,33 @@ public class OverlayBotService extends Service {
         }
 
         long now = SystemClock.uptimeMillis();
-        // Never tick brain cooldowns/ammo while a gesture is mid-flight, preventing dropped shots & phase-lock!
-        if (acc.isBusy(now)) {
-            return;
-        }
-
         int[] size = getTrueDisplaySizeAndDpi();
         int realW = size[0];
         int realH = size[1];
         int dpi = size[2];
+
+        // Keep feeding PylaAI ONNX worker on background thread even while gesture is in flight for zero-latency updates!
+        if (acc.isBusy(now)) {
+            if (mediaProjection != null && pylaDetector.isReady()) {
+                ensureCaptureSurface(realW, realH, dpi);
+                if (readLatestFrame()) {
+                    pylaDetector.submitFrameAsync(frameBuffer, capW, capH, now);
+                }
+            }
+            return;
+        }
+
         updateOverlayBounds(cfg, realW, realH);
 
         ShellyVision.Observation obs = null;
         if (mediaProjection != null) {
             ensureCaptureSurface(realW, realH, dpi);
             if (readLatestFrame()) {
+                pylaDetector.submitFrameAsync(frameBuffer, capW, capH, now);
                 obs = vision.analyze(frameBuffer, capW, capH, cfg);
+                if (obs.inMatch) {
+                    vision.applyPylaResult(obs, pylaDetector.getLatestFreshResult(now));
+                }
                 lastVisionObs = obs;
                 lastVisionFrameMs = now;
             } else if (lastVisionObs != null && (now - lastVisionFrameMs) < 950L) {

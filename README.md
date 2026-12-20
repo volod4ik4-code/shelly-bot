@@ -30,3 +30,6 @@ powershell -ExecutionPolicy Bypass -File .\publish-update.ps1 -Version "1.3" -No
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build-apk.ps1
 ```
+
+## PylaAI Neural Models Attribution
+On-device neural terrain segmentation (`tileDetector.onnx`) and entity/ground-keypoint detection (`mainInGameModel.onnx`) are sourced from [PylaAI/PylaAI](https://github.com/PylaAI/PylaAI) under the **CC BY-NC 4.0** (Non-Commercial) license.

@@ -7,3 +7,6 @@ keystore/
 .tools/
 *.iml
 .idea/
+app/vendor/
+ShellyBot.apk
+ShellyBot.apk.idsig

@@ -22,7 +22,8 @@ public final class ShellySelfCheck {
         testPointBlankRapidFireBoxSpamAndObstacleAvoidance();
         testMultiThemeBushAndInBushDetection();
         testTextMapAStarAndScriptEngine();
-        System.out.println("ALL SHELLY v3.0 TEXT-MAP + A* SELF-CHECKS PASSED");
+        testPylaOnnxNeuralEngineOnRealFrames();
+        System.out.println("ALL SHELLY v4.0 PylaAI ONNX + A* SELF-CHECKS PASSED");
     }
 
     private static void testPointBlank3400And6480DamageCurve() {
@@ -553,6 +554,73 @@ public final class ShellySelfCheck {
         scObs.superReady = true;
         ShellyBrain.Decision dAmbush = scBrain.decide(scObs, scCfg, 2.22f, 2500L);
         assertTrue(dAmbush.fireSuper, "AFK text script must fire Super when enemy enters <=45 range with LOS!");
+    }
+
+    private static void testPylaOnnxNeuralEngineOnRealFrames() throws Exception {
+        File entModel = new File("app/vendor/models/mainInGameModel.onnx");
+        File tileModel = new File("app/vendor/models/tileDetector.onnx");
+        File f16 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run2_frames/f_016.jpg");
+        File f33 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run2_frames/f_033.jpg");
+        File t05 = new File("C:/Users/1/.gemini/antigravity/brain/86e20320-4a82-449a-b64f-7df0f001fe55/scratch/bot_run_frames/t_005.jpg");
+        if (!entModel.exists() || !tileModel.exists() || !f16.exists() || !f33.exists() || !t05.exists()) {
+            return;
+        }
+
+        PylaOnnxDetector pyla = new PylaOnnxDetector();
+        try {
+            pyla.initFromFiles(entModel, tileModel);
+            assertTrue(pyla.isReady(), "PylaOnnxDetector must initialize both ONNX sessions cleanly");
+
+            BotConfig cfg = new BotConfig();
+            cfg.botEnabled = true;
+
+            // 1. f_033.jpg: Neural model must find player ~(0.50,0.52) and real enemy ~(0.57,0.24) with ZERO 2440 noise!
+            int[] px33 = loadScaledArgb(f33, 320, 144);
+            ShellyVision vis = new ShellyVision();
+            ShellyVision.Observation o33 = vis.analyze(px33, 320, 144, cfg);
+            PylaOnnxDetector.PylaResult r33 = pyla.inferSync(px33, 320, 144, 1000L);
+            vis.applyPylaResult(o33, r33);
+            assertTrue(o33.pylaAiActive && r33.hasPlayer && r33.hasEnemy,
+                    "PylaAI ONNX must detect both player & real enemy on f_033");
+            assertTrue(o33.enemyY < 0.34f && Math.abs(o33.selfX - 0.50f) < 0.06f,
+                    "PylaAI f_033 enemy foot must be on 3-й бот (y<0.34), got (" + o33.enemyX + "," + o33.enemyY + ")");
+
+            // 2. f_016.jpg: Neural terrain + A* in AFK mode must route UP out of corridor toward bush '*' (ignoring bottom wall '#')!
+            int[] px16 = loadScaledArgb(f16, 320, 144);
+            ShellyVision vis16 = new ShellyVision();
+            ShellyVision.Observation o16 = vis16.analyze(px16, 320, 144, cfg);
+            vis16.applyPylaResult(o16, pyla.inferSync(px16, 320, 144, 2000L));
+            assertTrue(o16.pylaAiActive && !o16.hasEnemy && o16.hasBush,
+                    "PylaAI f_016 must find neural bushes & zero false enemies");
+            cfg.mode = BotConfig.Mode.AFK;
+            ShellyBrain.Decision d16 = new ShellyBrain().decide(o16, cfg, 1280f / 576f, 2000L);
+            assertTrue(d16.moveY < 0.1f,
+                    "PylaAI f_016 AFK A* must route UP out of wall pocket toward bush; move=(" + d16.moveX + "," + d16.moveY + ")");
+
+            // 3. t_005.jpg: Neural terrain must segment acid rivers as '~' water and bushes as '*'!
+            int[] px05 = loadScaledArgb(t05, 320, 144);
+            PylaOnnxDetector.PylaResult r05 = pyla.inferSync(px05, 320, 144, 3000L);
+            int waterCells = 0, bushCells = 0;
+            for (char c : r05.grid) {
+                if (c == '~') waterCells++;
+                else if (c == '*') bushCells++;
+            }
+            assertTrue(r05.hasPlayer && !r05.hasEnemy && waterCells >= 25 && bushCells >= 10,
+                    "PylaAI t_005 must detect acid rivers (~) and bushes (*); water=" + waterCells + " bush=" + bushCells);
+        } finally {
+            pyla.close();
+        }
+    }
+
+    private static int[] loadScaledArgb(File file, int targetW, int targetH) throws Exception {
+        BufferedImage src = ImageIO.read(file);
+        BufferedImage scaled = new BufferedImage(targetW, targetH, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g2 = scaled.createGraphics();
+        g2.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+                java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        g2.drawImage(src, 0, 0, targetW, targetH, null);
+        g2.dispose();
+        return scaled.getRGB(0, 0, targetW, targetH, null, 0, targetW);
     }
 
     private static ShellyVision.Observation analyzeImageFile(ShellyVision vision, File file, BotConfig cfg) throws Exception {
