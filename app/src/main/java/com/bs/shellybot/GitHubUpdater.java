@@ -148,12 +148,21 @@ public final class GitHubUpdater {
      * Pure-Java parser for GitHub /repos/{owner}/{repo}/releases/latest JSON response.
      */
     public static ReleaseInfo parseLatestReleaseJson(String json) {
+        String[] abis = null;
+        try {
+            abis = Build.SUPPORTED_ABIS;
+        } catch (Throwable ignored) {
+        }
+        return parseLatestReleaseJson(json, abis);
+    }
+
+    public static ReleaseInfo parseLatestReleaseJson(String json, String[] supportedAbis) {
         if (json == null || json.isEmpty()) return null;
         String tag = extractFirstJsonStringValue(json, "tag_name", 0);
         if (tag == null || tag.isEmpty()) return null;
         String body = extractFirstJsonStringValue(json, "body", 0);
 
-        String apkUrl = null;
+        List<String> apkUrls = new ArrayList<String>();
         int searchFrom = 0;
         while (true) {
             int keyPos = findJsonKey(json, "browser_download_url", searchFrom);
@@ -165,12 +174,36 @@ public final class GitHubUpdater {
                 int q = clean.indexOf('?');
                 if (q >= 0) clean = clean.substring(0, q);
                 if (clean.toLowerCase().endsWith(".apk")) {
-                    apkUrl = url;
-                    break;
+                    apkUrls.add(url);
                 }
             }
         }
+        String apkUrl = pickApkForAbis(apkUrls, supportedAbis);
         return new ReleaseInfo(tag, body != null ? body : "", apkUrl);
+    }
+
+    private static String pickApkForAbis(List<String> apkUrls, String[] abis) {
+        if (apkUrls.isEmpty()) return null;
+        boolean preferX86 = false;
+        if (abis != null && abis.length > 0) {
+            boolean hasArm64 = false;
+            boolean hasX86_64 = false;
+            for (String a : abis) {
+                if ("arm64-v8a".equalsIgnoreCase(a)) hasArm64 = true;
+                else if ("x86_64".equalsIgnoreCase(a)) hasX86_64 = true;
+            }
+            preferX86 = hasX86_64 && !hasArm64;
+        }
+        if (preferX86) {
+            for (String u : apkUrls) {
+                if (u.toLowerCase().contains("x86_64")) return u;
+            }
+        } else {
+            for (String u : apkUrls) {
+                if (!u.toLowerCase().contains("x86_64")) return u;
+            }
+        }
+        return apkUrls.get(0);
     }
 
     private static String extractFirstJsonStringValue(String json, String key, int from) {

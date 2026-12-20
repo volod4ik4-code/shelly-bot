@@ -1,5 +1,9 @@
 param(
-    [string]$ToolchainRoot = "C:\Users\1\.gemini\antigravity\brain\86e20320-4a82-449a-b64f-7df0f001fe55\scratch\toolchain"
+    [string]$ToolchainRoot = "C:\Users\1\.gemini\antigravity\brain\86e20320-4a82-449a-b64f-7df0f001fe55\scratch\toolchain",
+    [string]$Abi = "arm64-v8a",
+    [string]$OutApk = "",
+    [switch]$BundleModels,
+    [switch]$SkipTests
 )
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -62,14 +66,18 @@ $javaSources = @(
 & "$javaBin\javac.exe" -encoding UTF-8 -source 8 -target 8 -bootclasspath $platformJar -classpath $compileCp -d "$buildDir\classes" @javaSources
 if ($LASTEXITCODE -ne 0) { throw "javac main sources failed" }
 
-Write-Output "[3/6] Running ShellySelfCheck unit tests..."
-$testRuntimeCp = if (Test-Path $ortDesktopJar) { "$buildDir\classes;$buildDir\test_classes;$ortDesktopJar;$platformJar" } else { "$buildDir\classes;$buildDir\test_classes;$compileCp" }
-$testSources = @(Get-ChildItem "$projectRoot\app\src\test\java" -Filter "*.java" -Recurse | Select-Object -ExpandProperty FullName)
-& "$javaBin\javac.exe" -encoding UTF-8 -source 8 -target 8 -classpath "$compileCp;$buildDir\classes" -d "$buildDir\test_classes" @testSources
-if ($LASTEXITCODE -ne 0) { throw "javac test sources failed" }
+if (-not $SkipTests) {
+    Write-Output "[3/6] Running ShellySelfCheck unit tests..."
+    $testRuntimeCp = if (Test-Path $ortDesktopJar) { "$buildDir\classes;$buildDir\test_classes;$ortDesktopJar;$platformJar" } else { "$buildDir\classes;$buildDir\test_classes;$compileCp" }
+    $testSources = @(Get-ChildItem "$projectRoot\app\src\test\java" -Filter "*.java" -Recurse | Select-Object -ExpandProperty FullName)
+    & "$javaBin\javac.exe" -encoding UTF-8 -source 8 -target 8 -classpath "$compileCp;$buildDir\classes" -d "$buildDir\test_classes" @testSources
+    if ($LASTEXITCODE -ne 0) { throw "javac test sources failed" }
 
-& "$javaBin\java.exe" -ea -cp $testRuntimeCp com.bs.shellybot.ShellySelfCheck
-if ($LASTEXITCODE -ne 0) { throw "ShellySelfCheck failed" }
+    & "$javaBin\java.exe" -ea -cp $testRuntimeCp com.bs.shellybot.ShellySelfCheck
+    if ($LASTEXITCODE -ne 0) { throw "ShellySelfCheck failed" }
+} else {
+    Write-Output "[3/6] Skipping unit tests (-SkipTests)..."
+}
 
 Write-Output "[4/6] Converting bytecode to DEX with d8..."
 $classFiles = @(Get-ChildItem "$buildDir\classes" -Filter "*.class" -Recurse | Select-Object -ExpandProperty FullName)
@@ -81,12 +89,24 @@ if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 if ($LASTEXITCODE -ne 0) { throw "jar update classes.dex failed" }
 
 if ($hasOrt) {
-    Write-Output "    Packing ONNX Runtime native libs (arm64-v8a + x86_64) and PylaAI ONNX models..."
     $extraDir = "$buildDir\apk_extra"
-    New-Item -ItemType Directory -Force -Path "$extraDir\lib", "$extraDir\assets\models" | Out-Null
-    Copy-Item "$projectRoot\app\vendor\ort\jni\*" "$extraDir\lib\" -Recurse -Force
-    Copy-Item "$projectRoot\app\vendor\models\*.onnx" "$extraDir\assets\models\" -Force
-    & "$javaBin\jar.exe" -uf "$buildDir\unaligned.apk" -C $extraDir lib -C $extraDir assets
+    New-Item -ItemType Directory -Force -Path "$extraDir\lib" | Out-Null
+    if ($Abi -eq "all") {
+        Write-Output "    Packing ONNX Runtime native libs (arm64-v8a + x86_64)..."
+        Copy-Item "$projectRoot\app\vendor\ort\jni\*" "$extraDir\lib\" -Recurse -Force
+    } else {
+        Write-Output "    Packing ONNX Runtime native libs ($Abi only)..."
+        New-Item -ItemType Directory -Force -Path "$extraDir\lib\$Abi" | Out-Null
+        Copy-Item "$projectRoot\app\vendor\ort\jni\$Abi\*" "$extraDir\lib\$Abi\" -Force
+    }
+    if ($BundleModels) {
+        Write-Output "    Bundling PylaAI ONNX models inside APK..."
+        New-Item -ItemType Directory -Force -Path "$extraDir\assets\models" | Out-Null
+        Copy-Item "$projectRoot\app\vendor\models\*.onnx" "$extraDir\assets\models\" -Force
+        & "$javaBin\jar.exe" -uf "$buildDir\unaligned.apk" -C $extraDir lib -C $extraDir assets
+    } else {
+        & "$javaBin\jar.exe" -uf "$buildDir\unaligned.apk" -C $extraDir lib
+    }
     if ($LASTEXITCODE -ne 0) { throw "jar pack ONNX libs/models failed" }
 }
 
@@ -110,7 +130,7 @@ if (-not (Test-Path $keystore)) {
 }
 if (-not (Test-Path $keystore)) { throw "keytool failed to create keystore" }
 
-$finalApk = "$projectRoot\ShellyBot.apk"
+$finalApk = if ([string]::IsNullOrWhiteSpace($OutApk)) { "$projectRoot\ShellyBot.apk" } else { $OutApk }
 if (Test-Path $finalApk) { Remove-Item $finalApk -Force }
 
 & $apksigner sign `

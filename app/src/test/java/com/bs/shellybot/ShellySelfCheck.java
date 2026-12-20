@@ -1264,6 +1264,13 @@ public final class ShellySelfCheck {
         assertTrue("volod/shelly-bot".equals(GitHubUpdater.parseRepoSlug("https://github.com/volod/shelly-bot/releases")), "URL slug");
         assertTrue(GitHubUpdater.isNewerVersion("v1.4", "1.3"), "v1.4 > 1.3");
         assertTrue(!GitHubUpdater.isNewerVersion("v1.3", "1.3"), "v1.3 == 1.3");
+        String relJson = "{\"tag_name\":\"v6.8\",\"body\":\"ok\",\"assets\":["
+                + "{\"browser_download_url\":\"https://github.com/u/r/releases/download/v6.8/ShellyBot.apk\"},"
+                + "{\"browser_download_url\":\"https://github.com/u/r/releases/download/v6.8/ShellyBot-x86_64.apk\"}]}";
+        GitHubUpdater.ReleaseInfo armRel = GitHubUpdater.parseLatestReleaseJson(relJson, new String[]{"arm64-v8a", "armeabi-v7a"});
+        GitHubUpdater.ReleaseInfo x86Rel = GitHubUpdater.parseLatestReleaseJson(relJson, new String[]{"x86_64", "x86"});
+        assertTrue(armRel != null && armRel.apkUrl.endsWith("/ShellyBot.apk"), "arm64 must pick ShellyBot.apk");
+        assertTrue(x86Rel != null && x86Rel.apkUrl.endsWith("/ShellyBot-x86_64.apk"), "x86_64 must pick ShellyBot-x86_64.apk");
     }
 
     private static void testSamsungAndPackageMatching() {

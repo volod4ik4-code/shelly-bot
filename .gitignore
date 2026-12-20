@@ -8,5 +8,5 @@ keystore/
 *.iml
 .idea/
 app/vendor/
-ShellyBot.apk
-ShellyBot.apk.idsig
+*.apk
+*.apk.idsig

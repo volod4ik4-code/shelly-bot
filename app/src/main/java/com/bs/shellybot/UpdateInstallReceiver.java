@@ -42,7 +42,7 @@ public class UpdateInstallReceiver extends BroadcastReceiver {
                 if (confirm != null) {
                     confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     GitHubUpdater.onInstallerFeedback(
-                            "Підтвердь перше оновлення системи (наступні оновлення йтимуть без запиту)...",
+                            "Підтвердь оновлення в системному вікні (на Android 16 це вимога системи)...",
                             false, false);
                     try {
                         context.startActivity(confirm);

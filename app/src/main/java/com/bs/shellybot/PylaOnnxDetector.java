@@ -2,9 +2,13 @@ package com.bs.shellybot;
 
 import android.content.Context;
 
+import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -143,12 +147,12 @@ public final class PylaOnnxDetector {
             @Override
             public void run() {
                 try {
-                    statusText = "Копіювання PylaAI моделей...";
+                    statusText = "Підготовка PylaAI моделей...";
                     File dir = new File(appCtx.getFilesDir(), "pyla_models");
                     if (!dir.exists()) dir.mkdirs();
-                    File entFile = extractAssetIfNeeded(appCtx, "models/mainInGameModel.onnx", new File(dir, "mainInGameModel.onnx"));
-                    File elemFile = extractAssetIfNeeded(appCtx, "models/gamemodeElementsModel.onnx", new File(dir, "gamemodeElementsModel.onnx"));
-                    File tileFile = extractAssetIfNeeded(appCtx, "models/tileDetector.onnx", new File(dir, "tileDetector.onnx"));
+                    File entFile = ensureModelFile(appCtx, "mainInGameModel.onnx", new File(dir, "mainInGameModel.onnx"), 1, 3);
+                    File elemFile = ensureModelFile(appCtx, "gamemodeElementsModel.onnx", new File(dir, "gamemodeElementsModel.onnx"), 2, 3);
+                    File tileFile = ensureModelFile(appCtx, "tileDetector.onnx", new File(dir, "tileDetector.onnx"), 3, 3);
                     statusText = "Ініціалізація PylaAI ONNX...";
                     initFromFiles(entFile, tileFile, elemFile);
                 } catch (Throwable t) {
@@ -685,18 +689,84 @@ public final class PylaOnnxDetector {
         }
     }
 
-    private static File extractAssetIfNeeded(Context ctx, String assetPath, File dst) throws Exception {
+    private static final String MODELS_RELEASE_TAG = "pyla-models-v1";
+
+    private File ensureModelFile(Context ctx, String modelName, File dst, int idx, int total) throws Exception {
         if (dst.exists() && dst.length() > 1_000_000L) {
             return dst;
         }
-        InputStream in = ctx.getAssets().open(assetPath);
+        try {
+            InputStream in = ctx.getAssets().open("models/" + modelName);
+            writeStreamAtomic(in, dst, -1, idx, total, false);
+            return dst;
+        } catch (FileNotFoundException notBundled) {
+            // Models live in permanent GitHub release so APK updates stay ~6 MB
+        }
+        String slug = GitHubUpdater.parseRepoSlug(BotConfig.get().githubRepo);
+        if (slug.isEmpty()) {
+            slug = "volod4ik4-code/shelly-bot";
+        }
+        String urlStr = "https://github.com/" + slug + "/releases/download/" + MODELS_RELEASE_TAG + "/" + modelName;
+        statusText = "Завантаження AI " + idx + "/" + total + "...";
+        HttpURLConnection conn = openModelConnection(urlStr);
+        try {
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new IllegalStateException("Model HTTP " + code + " (" + modelName + ")");
+            }
+            long totalBytes = conn.getContentLength();
+            writeStreamAtomic(new BufferedInputStream(conn.getInputStream()), dst, totalBytes, idx, total, true);
+        } finally {
+            conn.disconnect();
+        }
+        if (dst.length() < 1_000_000L) {
+            dst.delete();
+            throw new IllegalStateException("Model truncated: " + modelName);
+        }
+        return dst;
+    }
+
+    private static HttpURLConnection openModelConnection(String urlStr) throws Exception {
+        String current = urlStr;
+        for (int hop = 0; hop < 6; hop++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", "ShellyBot-Android-Models");
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) {
+                    throw new IllegalStateException("Empty redirect for model");
+                }
+                current = new URL(new URL(current), loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new IllegalStateException("Too many redirects for model");
+    }
+
+    private void writeStreamAtomic(InputStream in, File dst, long totalBytes, int idx, int total, boolean showPct) throws Exception {
         File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
         FileOutputStream out = new FileOutputStream(tmp);
         try {
             byte[] buf = new byte[65536];
+            long read = 0L;
+            int lastPct = -1;
             int n;
             while ((n = in.read(buf)) > 0) {
                 out.write(buf, 0, n);
+                read += n;
+                if (showPct && totalBytes > 0L) {
+                    int pct = (int) Math.min(100L, (read * 100L) / totalBytes);
+                    if (pct != lastPct && (pct % 10 == 0 || pct == 100)) {
+                        lastPct = pct;
+                        statusText = "Завантаження AI " + idx + "/" + total + " (" + pct + "%)...";
+                    }
+                }
             }
             out.flush();
         } finally {
@@ -705,9 +775,8 @@ public final class PylaOnnxDetector {
         }
         if (dst.exists()) dst.delete();
         if (!tmp.renameTo(dst)) {
-            throw new IllegalStateException("Cannot rename extracted ONNX model " + dst.getName());
+            throw new IllegalStateException("Cannot rename ONNX model " + dst.getName());
         }
-        return dst;
     }
 
     private static float iou(float[] a, float[] b) {

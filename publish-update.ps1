@@ -64,10 +64,14 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     [System.IO.File]::WriteAllText($manifestPath, $manifestXml, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-# 5. Build, test, and sign ShellyBot.apk with persistent keystore
-Write-Output "=== Збірка ShellyBot.apk (v$Version, code $curCode) ==="
-& powershell -ExecutionPolicy Bypass -File "$projectRoot\build-apk.ps1"
-if ($LASTEXITCODE -ne 0) { throw "Помилка збірки APK." }
+# 5. Build, test, and sign lightweight ABI-split APKs (arm64-v8a + x86_64, no ONNX models bundled)
+Write-Output "=== Збірка ShellyBot.apk (arm64-v8a, v$Version, code $curCode) ==="
+& powershell -ExecutionPolicy Bypass -File "$projectRoot\build-apk.ps1" -Abi "arm64-v8a" -OutApk "$projectRoot\ShellyBot.apk"
+if ($LASTEXITCODE -ne 0) { throw "Помилка збірки arm64 APK." }
+
+Write-Output "=== Збірка ShellyBot-x86_64.apk (LDPlayer/x86_64, v$Version, code $curCode) ==="
+& powershell -ExecutionPolicy Bypass -File "$projectRoot\build-apk.ps1" -Abi "x86_64" -OutApk "$projectRoot\ShellyBot-x86_64.apk" -SkipTests
+if ($LASTEXITCODE -ne 0) { throw "Помилка збірки x86_64 APK." }
 
 # 6. Ensure Git repo + remote GitHub repo exist and push code
 if (-not (Test-Path "$projectRoot\.git")) {
@@ -105,7 +109,23 @@ if (-not $repoExists) {
     & git push -u origin main
 }
 
-# 7. Create or update GitHub Release with ShellyBot.apk attached
+# 6b. Ensure permanent pyla-models-v1 release exists (non-latest) for 1-time ONNX model download
+$modelsTag = "pyla-models-v1"
+$ErrorActionPreference = "Continue"
+& $gh release view $modelsTag --repo $repoSlug *> $null
+$modelsRelExists = ($LASTEXITCODE -eq 0)
+$ErrorActionPreference = $prevEap
+if (-not $modelsRelExists -and (Test-Path "$projectRoot\app\vendor\models\mainInGameModel.onnx")) {
+    Write-Output "=== Завантаження PylaAI ONNX моделей у постійний реліз $modelsTag (один раз) ==="
+    & $gh release create $modelsTag `
+        "$projectRoot\app\vendor\models\mainInGameModel.onnx" `
+        "$projectRoot\app\vendor\models\gamemodeElementsModel.onnx" `
+        "$projectRoot\app\vendor\models\tileDetector.onnx" `
+        --repo $repoSlug --title "PylaAI ONNX Models v1" --notes "Permanent ONNX model cache so APK updates stay ~6 MB." --latest=false
+    if ($LASTEXITCODE -ne 0) { throw "Не вдалося створити реліз $modelsTag." }
+}
+
+# 7. Create or update GitHub Release with lightweight ShellyBot.apk (arm64) + ShellyBot-x86_64.apk
 $tag = "v$Version"
 $ErrorActionPreference = "Continue"
 & $gh release view $tag --repo $repoSlug *> $null
@@ -113,11 +133,11 @@ $relExists = ($LASTEXITCODE -eq 0)
 $ErrorActionPreference = $prevEap
 
 if ($relExists) {
-    Write-Output "=== Оновлення файлу ShellyBot.apk у релізі $tag ==="
-    & $gh release upload $tag "$projectRoot\ShellyBot.apk" --repo $repoSlug --clobber
+    Write-Output "=== Оновлення APK у релізі $tag ==="
+    & $gh release upload $tag "$projectRoot\ShellyBot.apk" "$projectRoot\ShellyBot-x86_64.apk" --repo $repoSlug --clobber
 } else {
     Write-Output "=== Публікація нового GitHub Release $tag ==="
-    & $gh release create $tag "$projectRoot\ShellyBot.apk" --repo $repoSlug --title "Shelly Bot $tag" --notes $Notes
+    & $gh release create $tag "$projectRoot\ShellyBot.apk" "$projectRoot\ShellyBot-x86_64.apk" --repo $repoSlug --title "Shelly Bot $tag" --notes $Notes
 }
 if ($LASTEXITCODE -ne 0) { throw "Не вдалося опублікувати GitHub Release." }
 
