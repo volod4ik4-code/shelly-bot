@@ -152,6 +152,37 @@ public final class ShellyBrain {
             return decideBlindFallback(cfg, nowMs);
         }
 
+        if (cfg.dodgeTestMode) {
+            Decision d = new Decision();
+            d.active = true;
+            if (obs.hasThreat) {
+                float tpx = obs.threatDx * aspect;
+                float tpy = obs.threatDy;
+                if (nowMs > dodgeLockUntilMs) {
+                    float perpX = -tpy;
+                    float perpY = tpx;
+                    float scorePlus = perpX * obs.hazardPushX + perpY * obs.hazardPushY
+                            + perpX * (0.50f - obs.selfX) + perpY * (0.50f - obs.selfY);
+                    dodgeSign = scorePlus >= 0f ? 1 : -1;
+                    dodgeLockUntilMs = nowMs + 420L;
+                }
+                float mx = -tpy * dodgeSign - tpx * 0.25f;
+                float my = tpx * dodgeSign - tpy * 0.25f;
+                float mag = (float) Math.hypot(mx, my);
+                if (mag > 0.001f) {
+                    d.moveX = mx / mag;
+                    d.moveY = my / mag;
+                }
+                d.longHoldMove = false;
+                d.status = "🎯 Ухиляння від кулі!";
+            } else {
+                d.moveX = 0f;
+                d.moveY = 0f;
+                d.status = "🎯 Тест ухиляння (чекаю кулю)";
+            }
+            return d;
+        }
+
         float selfShift = (float) Math.hypot(obs.selfX - prevSelfX, obs.selfY - prevSelfY);
         prevSelfX = obs.selfX;
         prevSelfY = obs.selfY;

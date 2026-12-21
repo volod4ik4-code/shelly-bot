@@ -1123,6 +1123,36 @@ public final class ShellySelfCheck {
 
         ShellyBrain.Decision dodge = brain.decide(obs2, cfg, 2.17f, 1000L);
         assertTrue(dodge.active && Math.abs(dodge.moveX) > 0.65f, "Must juke horizontally against vertical bullet");
+
+        // 3. Dodge test mode: ignores enemy/box/cube/super/hyper/gadget and stands still until a bullet arrives!
+        BotConfig dtCfg = new BotConfig();
+        dtCfg.botEnabled = true;
+        dtCfg.dodgeTestMode = true;
+        ShellyBrain dtBrain = new ShellyBrain();
+        ShellyVision.Observation dtIdle = new ShellyVision.Observation();
+        dtIdle.inMatch = true;
+        dtIdle.hasEnemy = true;
+        dtIdle.enemyDx = 0.08f;
+        dtIdle.enemyRange = 0.32f;
+        dtIdle.hasPowerBox = true;
+        dtIdle.boxRange = 0.40f;
+        dtIdle.hasPowerCube = true;
+        dtIdle.cubeRange = 0.40f;
+        dtIdle.superReady = true;
+        dtIdle.hyperReady = true;
+        dtIdle.gadgetReady = true;
+        dtIdle.ammoCount = 3;
+        ShellyBrain.Decision dWait = dtBrain.decide(dtIdle, dtCfg, 2.17f, 2000L);
+        assertTrue(dWait.moveX == 0f && dWait.moveY == 0f
+                && !dWait.fireAttack && !dWait.fireSuper && !dWait.tapHyper && !dWait.tapGadget,
+                "Dodge test mode with no bullet must stand completely still and never fire!");
+
+        dtIdle.hasThreat = true;
+        dtIdle.threatDx = 0f;
+        dtIdle.threatDy = -0.15f;
+        ShellyBrain.Decision dDodge = dtBrain.decide(dtIdle, dtCfg, 2.17f, 2200L);
+        assertTrue(Math.abs(dDodge.moveX) > 0.70f && !dDodge.fireAttack && !dDodge.fireSuper,
+                "Dodge test mode with vertical bullet must dodge horizontally and never fire!");
     }
 
     private static void testGitHubUpdaterParser() {

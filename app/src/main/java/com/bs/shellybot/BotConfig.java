@@ -30,6 +30,7 @@ public final class BotConfig {
     public volatile boolean showAsciiMap = true;
     public volatile boolean hideGameBotView = false;
     public volatile boolean highDodge = true;
+    public volatile boolean dodgeTestMode = false;
     public volatile boolean aimSwipe = true;
     public volatile boolean onlyShowInGame = false;
     public volatile String targetPackageFilter = "brawl,bs,nulls,rebirth,retro,magic,classic";
@@ -135,6 +136,7 @@ public final class BotConfig {
         showAsciiMap = sp.getBoolean("showAsciiMap", true);
         hideGameBotView = sp.getBoolean("hideGameBotView", false);
         highDodge = sp.getBoolean("highDodge", true);
+        dodgeTestMode = sp.getBoolean("dodgeTestMode", false);
         aimSwipe = sp.getBoolean("aimSwipe", true);
         onlyShowInGame = sp.getBoolean("onlyShowInGame", false);
         targetPackageFilter = sp.getString("targetPackageFilter", "brawl,bs,nulls,rebirth,retro,magic,classic");
@@ -161,6 +163,7 @@ public final class BotConfig {
                 .putBoolean("showAsciiMap", showAsciiMap)
                 .putBoolean("hideGameBotView", hideGameBotView)
                 .putBoolean("highDodge", highDodge)
+                .putBoolean("dodgeTestMode", dodgeTestMode)
                 .putBoolean("aimSwipe", aimSwipe)
                 .putBoolean("onlyShowInGame", onlyShowInGame)
                 .putString("targetPackageFilter", targetPackageFilter)

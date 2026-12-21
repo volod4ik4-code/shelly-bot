@@ -480,7 +480,7 @@ public final class ShellyVision {
         } else if (recentEnemyTicks > 0) {
             recentEnemyTicks--;
         }
-        if (hadPrev && (obs.hasEnemy || recentEnemyTicks > 0)) {
+        if (hadPrev && (obs.hasEnemy || recentEnemyTicks > 0 || cfg.dodgeTestMode)) {
             int totalHot = 0;
             for (int gy = 1; gy < GRID_H - 1; gy++) {
                 int pgy = gy + lastCamDy;
@@ -730,8 +730,8 @@ public final class ShellyVision {
             obs.hasEnemy = false;
             obs.enemyRange = 9.0f;
             hadPrevEnemy = false;
-            // If PylaAI neural detector confirms ZERO enemies on screen, never fake-dodge static red props!
-            if (recentEnemyTicks <= 0) {
+            // If PylaAI neural detector confirms ZERO enemies on screen, never fake-dodge static red props (except in dodge test mode)!
+            if (recentEnemyTicks <= 0 && !BotConfig.get().dodgeTestMode) {
                 obs.hasThreat = false;
             }
         }

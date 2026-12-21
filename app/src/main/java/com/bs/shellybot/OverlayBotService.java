@@ -905,6 +905,15 @@ public class OverlayBotService extends Service {
                     }
                 }));
 
+        body.addView(makeSwitch("🎯 Тест ухиляння куль (тільки ухиляння)", cfg.dodgeTestMode,
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        cfg.dodgeTestMode = checked;
+                        cfg.save(OverlayBotService.this);
+                    }
+                }));
+
         body.addView(makeSwitch("🔄 Авто-нова гра (Фарм кубків)", cfg.autoPlayAgain,
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override

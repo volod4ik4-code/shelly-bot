@@ -257,7 +257,7 @@ public final class RadarOverlayView extends View {
             }
 
             // 2. Live bold green A* route polyline + goal tag
-            if (o.scene.lastPathLen > 0) {
+            if (!cfg.dodgeTestMode && o.scene.lastPathLen > 0) {
                 float px = sx;
                 float py = sy;
                 for (int i = 0; i < o.scene.lastPathLen; i++) {
@@ -302,7 +302,8 @@ public final class RadarOverlayView extends View {
             canvas.drawCircle(ex, ey, 5f, selfPaint);
         }
 
-        // 4. Draw ALL detected targets simultaneously (Bush + Box + Enemy + Exit/Play buttons!)
+        // 4. Draw ALL detected targets simultaneously (skip non-bullet targets in dodge test mode)
+        if (!cfg.dodgeTestMode) {
         if (o.hasBush && !o.inBush) {
             float gx = o.bushX * w;
             float gy = o.bushY * h;
@@ -345,6 +346,7 @@ public final class RadarOverlayView extends View {
             drawTag(canvas, "🎯 ВОРОГ " + pct + "% (" + dmgZone + " " + losTag + ")",
                     ex - 95f, Math.max(34f, ey - 26f), 0xFFFF80D5);
         }
+        } // end if (!cfg.dodgeTestMode)
 
         if (o.hasThreat) {
             float tx = o.threatX * w;
