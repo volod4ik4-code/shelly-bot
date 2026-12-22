@@ -548,10 +548,34 @@ public final class ShellyBrain {
             return approach ? "PylaAI: атака" : "PylaAI: відхід";
         }
 
-        // 3. no_enemy_movement(): head to map center (0.50, 0.50) via A* around walls, or committed open-corridor patrol
+        // 3. no_enemy_movement(): head to true map center (camera edge offset OR away from any visible gas), else patrol
         float dx = (0.50f - obs.selfX) * aspect;
         float dy = 0.50f - obs.selfY;
-        if (Math.hypot(dx, dy) < 0.14f) {
+        boolean headingToCenter = Math.hypot(dx, dy) >= 0.06f;
+        if (!headingToCenter && obs.scene != null && obs.scene.calibrated) {
+            float gSumX = 0f, gSumY = 0f;
+            int gCnt = 0;
+            for (int y = 0; y < TextMapEngine.GH; y++) {
+                for (int x = 0; x < TextMapEngine.GW; x++) {
+                    if (obs.scene.at(x, y) == 'X') {
+                        gSumX += (obs.scene.selfGx - x);
+                        gSumY += (obs.scene.selfGy - y);
+                        gCnt++;
+                    }
+                }
+            }
+            if (gCnt > 0 && Math.hypot(gSumX, gSumY) > 0.5f) {
+                dx = gSumX;
+                dy = gSumY;
+                headingToCenter = true;
+            }
+        }
+        if (!headingToCenter && Math.hypot(obs.hazardPushX, obs.hazardPushY) > 0.05f) {
+            dx = obs.hazardPushX * aspect;
+            dy = obs.hazardPushY;
+            headingToCenter = true;
+        }
+        if (!headingToCenter) {
             if (nowMs >= nextRoamChangeMs) {
                 roamAngle += 1.35f;
                 nextRoamChangeMs = nowMs + 2600L;
@@ -561,11 +585,12 @@ public final class ShellyBrain {
         }
         if (pickFirstUnblockedPylaMove(obs.scene, dx, dy, out)) {
             out.longHoldMove = false;
-            return "PylaAI: до центру";
+            return headingToCenter ? "PylaAI: до центру" : "PylaAI: патруль";
         }
-        if (obs.scene != null && obs.scene.calibrated) {
-            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 3,
-                    TextMapEngine.GW / 2, TextMapEngine.GH / 2, aspect);
+        if (headingToCenter && obs.scene != null && obs.scene.calibrated) {
+            int goalGx = Math.max(1, Math.min(TextMapEngine.GW - 2, obs.scene.selfGx + (dx > 0.1f ? 6 : (dx < -0.1f ? -6 : 0))));
+            int goalGy = Math.max(1, Math.min(TextMapEngine.GH - 2, obs.scene.selfGy + (dy > 0.1f ? 4 : (dy < -0.1f ? -4 : 0))));
+            TextMapEngine.PathStep ps = pathfinder.findPath(obs.scene, 3, goalGx, goalGy, aspect);
             if (ps.found) {
                 out.moveX = ps.dirX;
                 out.moveY = ps.dirY;
@@ -574,7 +599,7 @@ public final class ShellyBrain {
             }
         }
         setCommittedMapRoam(obs, aspect, nowMs, out);
-        return "PylaAI: пошук";
+        return "PylaAI: патруль";
     }
 
     private static boolean pickFirstUnblockedPylaMove(TextMapEngine.SceneText st, float tx, float ty, Decision out) {

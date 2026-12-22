@@ -1028,6 +1028,34 @@ public final class ShellySelfCheck {
         ShellyBrain.Decision d = brain.decide(spawnObs, cfg, 2.17f, 1000L);
         assertTrue(d.active && d.moveY < -0.4f,
                 "Shelly at bottom spawn must push UP toward mid-map");
+
+        // Centered camera (0.50, 0.50) with distant gas on the RIGHT edge: must move LEFT toward true map center!
+        ShellyVision.Observation gasRightObs = new ShellyVision.Observation();
+        gasRightObs.inMatch = true;
+        gasRightObs.selfX = 0.50f;
+        gasRightObs.selfY = 0.50f;
+        gasRightObs.scene = new TextMapEngine.SceneText();
+        Arrays.fill(gasRightObs.scene.grid, '.');
+        gasRightObs.scene.calibrated = true;
+        gasRightObs.scene.selfGx = 16;
+        gasRightObs.scene.selfGy = 7;
+        for (int y = 0; y < TextMapEngine.GH; y++) {
+            gasRightObs.scene.grid[y * TextMapEngine.GW + 29] = 'X';
+            gasRightObs.scene.grid[y * TextMapEngine.GW + 30] = 'X';
+        }
+        ShellyBrain.Decision dGasCenter = new ShellyBrain().decide(gasRightObs, cfg, 2.17f, 2000L);
+        assertTrue(dGasCenter.moveX < -0.5f && "PylaAI: до центру".equals(dGasCenter.status),
+                "With gas on right edge, center-seeking must walk LEFT toward true center! moveX="
+                        + dGasCenter.moveX + " st=" + dGasCenter.status);
+
+        // Centered camera with NO gas and NO edge: must label patrol, not falsely claim "до центру"!
+        ShellyVision.Observation midOpen = new ShellyVision.Observation();
+        midOpen.inMatch = true;
+        midOpen.selfX = 0.50f;
+        midOpen.selfY = 0.50f;
+        ShellyBrain.Decision dPatrol = new ShellyBrain().decide(midOpen, cfg, 2.17f, 3000L);
+        assertTrue(!"PylaAI: до центру".equals(dPatrol.status),
+                "Open mid-map random roam must NOT falsely display 'до центру'! st=" + dPatrol.status);
     }
 
     private static void testLobbyAndPlayAgain() {
